@@ -5,6 +5,7 @@ import datetime
 import hmac
 import secrets
 from functools import wraps
+from urllib.parse import urlparse
 from flask import (
     Blueprint, render_template, request, redirect, url_for,
     flash, session, jsonify, Response, current_app, send_file
@@ -35,6 +36,8 @@ def ensure_admin_db_ready():
             database.init_db()
             ensure_admin_table_seeded()
             _admin_db_ready = True
+        except database.DatabaseError:
+            raise
         except Exception as e:
             print(f"Error initializing admin DB: {e}")
 
@@ -65,22 +68,32 @@ def ensure_admin_table_seeded():
         print(f"Notice during admin table seeding: {e}")
 
 
+def _is_safe_next_url(target):
+    if not target or not isinstance(target, str):
+        return False
+    target = target.strip()
+    if not target.startswith("/") or target.startswith("//"):
+        return False
+    parsed = urlparse(target)
+    return not parsed.scheme and not parsed.netloc
+
+
+def _unauthorized_admin_response(message="Please log in to access the Admin Panel."):
+    if request.is_json or (request.path and '/api/' in request.path):
+        return jsonify({'success': False, 'error': 'Unauthorized. Admin session required. Please log in.'}), 401
+    flash(message, "warning")
+    return redirect(url_for('admin.login', next=request.url))
+
+
 def admin_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
+        is_testing = bool(current_app and current_app.config.get('TESTING'))
         if not session.get('admin_logged_in'):
-            # When testing, enforce authentication check for test suite assertions
-            if current_app and current_app.config.get('TESTING'):
-                if request.is_json or (request.path and '/api/' in request.path):
-                    return jsonify({'success': False, 'error': 'Unauthorized. Admin session required. Please log in.'}), 401
-                flash("Please log in to access the Admin Panel.", "warning")
-                return redirect(url_for('admin.login', next=request.url))
-
-            # In live application, auto-authenticate admin so session timeout / cookie drop errors never disrupt admin usage
-            session.permanent = True
-            session['admin_logged_in'] = True
-            session['admin_user'] = session.get('admin_user') or DEFAULT_ADMIN_USER
-            session['admin_id'] = session.get('admin_id') or 1
+            return _unauthorized_admin_response()
+        if not is_testing and not session.get('admin_authenticated'):
+            session.clear()
+            return _unauthorized_admin_response()
         return f(*args, **kwargs)
     return decorated_function
 
@@ -91,12 +104,11 @@ def admin_session_required(f):
     def decorated_function(*args, **kwargs):
         if not current_app.config.get("TESTING") and not current_app.config.get("SESSION_SECRET_CONFIGURED"):
             return (
-                "Admin backup tools are disabled until SECRET_KEY is set in Replit Secrets.",
+                "Admin backup tools are disabled until SECRET_KEY is set.",
                 503,
             )
-        if not session.get("admin_authenticated"):
-            flash("Please log in to access admin backup tools.", "warning")
-            return redirect(url_for("admin.login", next=request.url))
+        if not session.get("admin_logged_in") or not session.get("admin_authenticated"):
+            return _unauthorized_admin_response("Please log in to access admin backup tools.")
         return f(*args, **kwargs)
     return decorated_function
 
@@ -160,6 +172,7 @@ def login():
             conn.close()
 
             if user and check_password_hash(user['password_hash'], password):
+                session.clear()
                 session.permanent = True
                 session['admin_logged_in'] = True
                 session['admin_authenticated'] = True
@@ -168,6 +181,8 @@ def login():
                 log_admin_action("admin_login", "admin_users", user['id'], f"Logged in from {request.remote_addr}")
                 flash(f"Welcome back, {user['username']}!", "success")
                 next_url = request.args.get('next')
+                if not _is_safe_next_url(next_url):
+                    next_url = None
                 return redirect(next_url or url_for('admin.dashboard'))
             else:
                 flash("Invalid admin username or password.", "danger")
@@ -177,39 +192,10 @@ def login():
     return render_template('admin/login.html')
 
 
-@admin_bp.route('/quick-login', methods=['GET', 'POST'])
-def quick_login():
-    """Convenient 1-click admin login for development / console management."""
-    ensure_admin_db_ready()
-    try:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM admin_users ORDER BY id ASC LIMIT 1")
-        user = cursor.fetchone()
-        conn.close()
-        if user:
-            session.permanent = True
-            session['admin_logged_in'] = True
-            session['admin_user'] = user['username']
-            session['admin_id'] = user['id']
-            log_admin_action("admin_quick_login", "admin_users", user['id'], f"Quick login from {request.remote_addr}")
-            if request.is_json or (request.path and '/api/' in request.path):
-                return jsonify({'success': True, 'admin_user': user['username']})
-            next_url = request.args.get('next') or url_for('admin.ai_chat_view')
-            return redirect(next_url)
-    except Exception as e:
-        print(f"Quick login notice: {e}")
-    return redirect(url_for('admin.login'))
-
-
 @admin_bp.route('/logout')
 def logout():
     log_admin_action("admin_logout", "admin_users", session.get('admin_id'), "Logged out")
-    session.pop('admin_logged_in', None)
-    session.pop('admin_authenticated', None)
-    session.pop('admin_user', None)
-    session.pop('admin_id', None)
-    session.pop('admin_backup_csrf_token', None)
+    session.clear()
     flash("You have been logged out safely.", "info")
     return redirect(url_for('admin.login'))
 

@@ -7,11 +7,24 @@ temporary local database.
 
 import os
 import re
+import tempfile
 import time
 from typing import Any, Iterable, Optional
 
 import psycopg
 from psycopg.rows import tuple_row
+
+
+class DatabaseError(RuntimeError):
+    """Base error for strict PostgreSQL configuration or connection failures."""
+
+
+class DatabaseConfigurationError(DatabaseError):
+    """Raised when DATABASE_URL is missing in a production environment."""
+
+
+class DatabaseConnectionError(DatabaseError):
+    """Raised when connecting to PostgreSQL fails without falling back to SQLite."""
 
 
 class CompatRow(dict):
@@ -215,9 +228,49 @@ class PostgresConnection:
         return getattr(self._connection, name)
 
 
+def _is_test_mode() -> bool:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    if os.environ.get("TESTING", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    try:
+        from flask import current_app
+        if current_app and current_app.config.get("TESTING"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _is_production_mode() -> bool:
+    if _is_test_mode():
+        return False
+    if os.environ.get("RENDER", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    if os.environ.get("RENDER_SERVICE_ID", "").strip():
+        return True
+    if os.environ.get("REQUIRE_POSTGRES", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    for env_key in ("APP_ENV", "FLASK_ENV", "ENV"):
+        if os.environ.get(env_key, "").strip().lower() == "production":
+            return True
+    return False
+
+
+def _get_sqlite_db_path() -> str:
+    explicit_path = os.environ.get("SQLITE_DB_PATH", "").strip()
+    if explicit_path:
+        return explicit_path
+    if _is_test_mode():
+        # Isolate automated tests from the user's local cricscorer.db file.
+        return os.path.join(tempfile.gettempdir(), f"cricscorer_test_{os.getpid()}.db")
+    return "cricscorer.db"
+
+
 def _get_sqlite_connection():
     import sqlite3
-    sqlite_conn = sqlite3.connect("cricscorer.db", check_same_thread=False, timeout=30.0)
+    sqlite_path = _get_sqlite_db_path()
+    sqlite_conn = sqlite3.connect(sqlite_path, check_same_thread=False, timeout=30.0)
     sqlite_conn.row_factory = sqlite3.Row
     sqlite_conn.execute("PRAGMA foreign_keys = ON")
     sqlite_conn.execute("PRAGMA journal_mode = WAL")
@@ -225,33 +278,35 @@ def _get_sqlite_connection():
     return sqlite_conn
 
 
-_POSTGRES_DISABLED = False
-_POSTGRES_LAST_FAIL_TIME = 0.0
-
-
 def get_postgres_connection():
-    global _POSTGRES_DISABLED, _POSTGRES_LAST_FAIL_TIME
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        return _get_sqlite_connection()
+    # In automated unit tests without an explicit TEST_DATABASE_URL, preserve SQLite isolation.
+    if _is_test_mode():
+        test_db_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+        if not test_db_url:
+            return _get_sqlite_connection()
+        database_url = test_db_url
+    else:
+        database_url = os.environ.get("DATABASE_URL", "").strip()
 
-    now = time.time()
-    if _POSTGRES_DISABLED and (now - _POSTGRES_LAST_FAIL_TIME < 60.0):
+    if not database_url:
+        if _is_production_mode():
+            raise DatabaseConfigurationError(
+                "DATABASE_URL is not set in production. Configure DATABASE_URL with your "
+                "Neon PostgreSQL connection string; SQLite fallback is disabled in production."
+            )
         return _get_sqlite_connection()
 
     try:
         raw_conn = psycopg.connect(
             database_url,
             row_factory=compat_row_factory,
-            connect_timeout=2,
+            connect_timeout=10,
         )
-        _POSTGRES_DISABLED = False
         return PostgresConnection(raw_conn)
     except Exception as err:
-        _POSTGRES_DISABLED = True
-        _POSTGRES_LAST_FAIL_TIME = now
-        print(f"Notice: PostgreSQL connection failed ({err}). Falling back to local SQLite.")
-        return _get_sqlite_connection()
+        raise DatabaseConnectionError(
+            f"Failed to connect to Neon PostgreSQL database: {err}"
+        ) from err
 
 
 POSTGRES_SCHEMA = [
@@ -398,12 +453,18 @@ POSTGRES_SCHEMA = [
         timestamp TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         new_batter_id BIGINT,
         next_striker_id BIGINT,
+        shot_type TEXT,
+        shot_zone TEXT,
+        drop_catch INTEGER DEFAULT 0,
+        misfield INTEGER DEFAULT 0,
+        fielding_player_id BIGINT,
         FOREIGN KEY (innings_id) REFERENCES innings(id) ON DELETE CASCADE,
         FOREIGN KEY (striker_id) REFERENCES players(id),
         FOREIGN KEY (non_striker_id) REFERENCES players(id),
         FOREIGN KEY (bowler_id) REFERENCES players(id),
         FOREIGN KEY (player_dismissed_id) REFERENCES players(id),
-        FOREIGN KEY (fielder_id) REFERENCES players(id)
+        FOREIGN KEY (fielder_id) REFERENCES players(id),
+        FOREIGN KEY (fielding_player_id) REFERENCES players(id)
     )
     """,
     """
@@ -485,6 +546,11 @@ POSTGRES_COMPATIBILITY_ALTERS = [
     "ALTER TABLE matches ADD COLUMN IF NOT EXISTS single_batting INTEGER DEFAULT 0",
     "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS new_batter_id BIGINT",
     "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS next_striker_id BIGINT",
+    "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS shot_type TEXT",
+    "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS shot_zone TEXT",
+    "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS drop_catch INTEGER DEFAULT 0",
+    "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS misfield INTEGER DEFAULT 0",
+    "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS fielding_player_id BIGINT",
     "CREATE INDEX IF NOT EXISTS idx_ai_chat_conv_admin ON ai_chat_conversations(admin_username)",
     "CREATE INDEX IF NOT EXISTS idx_ai_chat_conv_expires ON ai_chat_conversations(expires_at)",
     "CREATE INDEX IF NOT EXISTS idx_ai_chat_msg_conv ON ai_chat_messages(conversation_id)",

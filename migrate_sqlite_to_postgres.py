@@ -42,7 +42,28 @@ TABLE_COLUMNS = {
         "striker_id", "non_striker_id", "bowler_id", "runs_batter",
         "runs_extras", "extra_type", "is_legal", "is_wicket", "wicket_type",
         "player_dismissed_id", "fielder_id", "is_bowler_wicket", "commentary",
-        "timestamp", "new_batter_id", "next_striker_id",
+        "timestamp", "new_batter_id", "next_striker_id", "shot_type",
+        "shot_zone", "drop_catch", "misfield", "fielding_player_id",
+    ],
+    "admin_users": ["id", "username", "password_hash", "created_at"],
+    "admin_audit_logs": [
+        "id", "action", "target_type", "target_id", "details",
+        "admin_username", "result", "timestamp",
+    ],
+    "match_awards_override": [
+        "match_id", "potm_id", "best_batter_id", "best_bowler_id",
+        "best_fielder_id", "mvp_id", "notes", "updated_at",
+    ],
+    "admin_statistics_cache": [
+        "id", "stat_key", "params_json", "result_json",
+        "completed_matches_count", "calculated_at",
+    ],
+    "ai_chat_conversations": [
+        "id", "admin_username", "title", "created_at", "updated_at", "expires_at",
+    ],
+    "ai_chat_messages": [
+        "id", "conversation_id", "role", "content", "tool_call_id",
+        "name", "tool_calls_json", "metadata_json", "created_at",
     ],
 }
 
@@ -57,6 +78,12 @@ IMPORT_ORDER = [
     "innings",
     "substitutions",
     "deliveries",
+    "admin_users",
+    "admin_audit_logs",
+    "match_awards_override",
+    "admin_statistics_cache",
+    "ai_chat_conversations",
+    "ai_chat_messages",
 ]
 
 PRIMARY_KEYS = {
@@ -70,6 +97,12 @@ PRIMARY_KEYS = {
     "innings": ["id"],
     "substitutions": ["id"],
     "deliveries": ["id"],
+    "admin_users": ["id"],
+    "admin_audit_logs": ["id"],
+    "match_awards_override": ["match_id"],
+    "admin_statistics_cache": ["id"],
+    "ai_chat_conversations": ["id"],
+    "ai_chat_messages": ["id"],
 }
 
 
@@ -139,7 +172,8 @@ def import_table(cursor, table: str, rows):
 
 def reset_sequences(cursor):
     for table in ("players", "teams", "tournaments", "matches", "innings",
-                  "substitutions", "deliveries"):
+                  "substitutions", "deliveries", "admin_users", "admin_audit_logs",
+                  "admin_statistics_cache", "ai_chat_messages"):
         cursor.execute(
             f"""
             SELECT setval(
@@ -186,6 +220,12 @@ def verify_relationships(cursor):
                OR NOT EXISTS (SELECT 1 FROM players p WHERE p.id = s.outgoing_id)
                OR NOT EXISTS (SELECT 1 FROM players p WHERE p.id = s.incoming_id)
         """,
+        "orphan_ai_chat_messages": """
+            SELECT COUNT(*) FROM ai_chat_messages m
+            WHERE NOT EXISTS (
+                SELECT 1 FROM ai_chat_conversations c WHERE c.id = m.conversation_id
+            )
+        """,
     }
     results = {}
     for name, query in checks.items():
@@ -194,8 +234,23 @@ def verify_relationships(cursor):
     return results
 
 
+def _load_dotenv_if_needed():
+    if os.environ.get("DATABASE_URL") or os.environ.get("DATABASE_URL_UNPOOLED"):
+        return
+    env_path = Path(__file__).resolve().parent / ".env"
+    if env_path.is_file():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip("'\"")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+
+
 def migrate(source: Path, backup_dir: Path):
-    database_url = os.environ.get("DATABASE_URL")
+    database_url = os.environ.get("DATABASE_URL_UNPOOLED") or os.environ.get("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL is required; refusing SQLite-only migration.")
     if not source.exists():
@@ -273,6 +328,7 @@ def migrate(source: Path, backup_dir: Path):
 
 
 def main():
+    _load_dotenv_if_needed()
     parser = argparse.ArgumentParser()
     parser.add_argument("--sqlite", default="cricscorer.db", type=Path)
     parser.add_argument("--backup-dir", default="backups", type=Path)

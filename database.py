@@ -1,6 +1,6 @@
 # database.py
 import os
-from postgres_db import ensure_postgres_schema, get_postgres_connection
+from postgres_db import DatabaseError, ensure_postgres_schema, get_postgres_connection
 from scoring import MatchState, InningsState
 
 
@@ -29,11 +29,19 @@ def init_db(force_restore=False):
                     try:
                         from firestore_sync import is_sync_enabled, restore_firestore_to_sqlite
                         if is_sync_enabled():
-                            restore_firestore_to_sqlite(conn)
+                            import threading
+                            def _bg_restore():
+                                try:
+                                    restore_firestore_to_sqlite()
+                                except Exception as sync_err:
+                                    print(f"Notice: Background Firestore restore: {sync_err}")
+                            threading.Thread(target=_bg_restore, daemon=True, name="firestore-restore-bg").start()
                     except Exception as sync_err:
                         print(f"Notice: Firestore restore during init_db: {sync_err}")
         finally:
             conn.close()
+    except DatabaseError:
+        raise
     except Exception as e:
         print(f"Notice: init_db encountered: {e}")
 
@@ -150,8 +158,12 @@ def load_match_state(match_id, is_rebuilding=False):
             st = firestore_load_match_state(match_id, is_rebuilding=is_rebuilding)
             if st is not None:
                 return st
-    except Exception:
-        pass
+    except Exception as e:
+        try:
+            from firestore_scoring import handle_firestore_error
+            handle_firestore_error(e)
+        except Exception:
+            pass
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -320,8 +332,12 @@ def save_delivery(innings_id, d):
             db = _get_db()
             if db.collection("innings").document(str(innings_id)).get().exists:
                 return firestore_save_delivery(innings_id, d)
-    except Exception:
-        pass
+    except Exception as e:
+        try:
+            from firestore_scoring import handle_firestore_error
+            handle_firestore_error(e)
+        except Exception:
+            pass
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -367,8 +383,12 @@ def delete_last_delivery(innings_id):
             db = _get_db()
             if db.collection("innings").document(str(innings_id)).get().exists:
                 return firestore_delete_last_delivery(innings_id)
-    except Exception:
-        pass
+    except Exception as e:
+        try:
+            from firestore_scoring import handle_firestore_error
+            handle_firestore_error(e)
+        except Exception:
+            pass
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -404,8 +424,12 @@ def rebuild_and_cache_match_state(match_id):
             db = _get_db()
             if db.collection("matches").document(str(match_id)).get().exists:
                 return firestore_rebuild_and_cache_match_state(match_id)
-    except Exception:
-        pass
+    except Exception as e:
+        try:
+            from firestore_scoring import handle_firestore_error
+            handle_firestore_error(e)
+        except Exception:
+            pass
 
     match_state = load_match_state(match_id, is_rebuilding=True)
     if not match_state:
@@ -493,6 +517,12 @@ def _map_match_team_scores(m):
     m['team2_runs'] = None
     m['team2_wkts'] = None
     m['team2_balls'] = None
+    m.setdefault('i1_runs', None)
+    m.setdefault('i1_wkts', None)
+    m.setdefault('i1_balls', None)
+    m.setdefault('i2_runs', None)
+    m.setdefault('i2_wkts', None)
+    m.setdefault('i2_balls', None)
 
     t1_id = m.get('team1_id')
     t2_id = m.get('team2_id')
@@ -558,8 +588,12 @@ def get_live_matches():
         from firestore_scoring import is_firestore_enabled, firestore_get_live_matches
         if is_firestore_enabled():
             return firestore_get_live_matches()
-    except Exception:
-        pass
+    except Exception as e:
+        try:
+            from firestore_scoring import handle_firestore_error
+            handle_firestore_error(e)
+        except Exception:
+            pass
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -839,18 +873,17 @@ def get_player_profile(player_id):
     # 5. Recent Match Performances (Last 5 batting/bowling scores)
     cursor.execute("""
         SELECT m.id, m.match_date, t1.name AS team1, t2.name AS team2,
-               (SELECT SUM(runs_batter) FROM deliveries WHERE striker_id = ? AND innings_id = i.id) AS batter_runs,
-               (SELECT COUNT(CASE WHEN extra_type IS NULL OR extra_type != 'wide' THEN 1 END) FROM deliveries WHERE striker_id = ? AND innings_id = i.id) AS batter_balls,
-               (SELECT COUNT(*) FROM deliveries WHERE player_dismissed_id = ? AND innings_id = i.id) AS was_dismissed,
-               (SELECT SUM(CASE WHEN is_wicket = 1 AND is_bowler_wicket = 1 THEN 1 ELSE 0 END) FROM deliveries WHERE bowler_id = ? AND innings_id = i.id) AS bowler_wkts,
-               (SELECT SUM(CASE WHEN extra_type = 'wide' THEN 1 + runs_extras WHEN extra_type = 'noball' THEN 1 + runs_batter ELSE runs_batter END) FROM deliveries WHERE bowler_id = ? AND innings_id = i.id) AS bowler_runs
+               (SELECT SUM(d.runs_batter) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.striker_id = ? AND i.match_id = m.id) AS batter_runs,
+               (SELECT COUNT(CASE WHEN d.extra_type IS NULL OR d.extra_type != 'wide' THEN 1 END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.striker_id = ? AND i.match_id = m.id) AS batter_balls,
+               (SELECT COUNT(*) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.player_dismissed_id = ? AND i.match_id = m.id) AS was_dismissed,
+               (SELECT SUM(CASE WHEN d.is_wicket = 1 AND d.is_bowler_wicket = 1 THEN 1 ELSE 0 END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.bowler_id = ? AND i.match_id = m.id) AS bowler_wkts,
+               (SELECT SUM(CASE WHEN d.extra_type = 'wide' THEN 1 + d.runs_extras WHEN d.extra_type = 'noball' THEN 1 + d.runs_batter ELSE d.runs_batter END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.bowler_id = ? AND i.match_id = m.id) AS bowler_runs
         FROM match_players mp
         JOIN matches m ON mp.match_id = m.id
-        JOIN innings i ON m.id = i.match_id
         JOIN teams t1 ON m.team1_id = t1.id
         JOIN teams t2 ON m.team2_id = t2.id
         WHERE mp.player_id = ?
-        GROUP BY m.id, m.match_date, t1.name, t2.name, i.id
+        GROUP BY m.id, m.match_date, t1.name, t2.name
         ORDER BY m.id DESC LIMIT 5
     """, (player_id, player_id, player_id, player_id, player_id, player_id))
     recent_performances = [dict(row) for row in cursor.fetchall()]

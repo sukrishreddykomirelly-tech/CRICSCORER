@@ -820,7 +820,7 @@
 
             if (resp.status === 401) {
                 removeThinkingIndicator();
-                appendMessage('assistant', '⚠️ **Session Expired**: Your admin login session has expired. **[⚡ Click here for 1-Click Login](/admin/quick-login?next=/admin/ai-chat)** to resume chatting immediately.');
+                appendMessage('assistant', '⚠️ **Session Expired**: Your admin login session has expired. **[🔒 Sign in to Admin](/admin/login?next=/admin/ai-chat)** to resume chatting.');
                 return;
             }
 
@@ -879,7 +879,7 @@
             
             if (resp.status === 401 || resp.redirected) {
                 removeThinkingIndicator();
-                appendMessage('assistant', '⚠️ **Session Expired**: **[⚡ Click here for 1-Click Login](/admin/quick-login?next=/admin/ai-chat)** to continue.');
+                appendMessage('assistant', '⚠️ **Session Expired**: **[🔒 Sign in to Admin](/admin/login?next=/admin/ai-chat)** to continue.');
                 return;
             }
 

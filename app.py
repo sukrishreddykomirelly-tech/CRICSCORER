@@ -5,6 +5,7 @@ import queue
 import mimetypes
 import datetime
 from flask import Flask, render_template, request, jsonify, Response, redirect, url_for, g
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 # Auto-load .env file if present
 _env_path = os.path.join(os.path.dirname(__file__), ".env")
@@ -23,6 +24,7 @@ if os.path.isfile(_env_path):
         print(f"Notice loading .env file: {_e}")
 
 import database
+import postgres_db
 from database import get_db_connection, save_delivery, delete_last_delivery, rebuild_and_cache_match_state
 from admin import admin_bp
 
@@ -31,13 +33,22 @@ mimetypes.add_type('text/css', '.css')
 mimetypes.add_type('application/javascript', '.js')
 
 app = Flask(__name__)
-_session_secret = os.environ.get('SECRET_KEY') or os.environ.get('SESSION_SECRET')
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+_session_secret = (os.environ.get('SECRET_KEY') or os.environ.get('SESSION_SECRET') or '').strip()
+if postgres_db._is_production_mode() and not _session_secret:
+    raise RuntimeError(
+        "SECRET_KEY environment variable must be configured in production."
+    )
 app.secret_key = _session_secret or 'cricscorer-super-secret-key-2026'
 app.config['SESSION_SECRET_CONFIGURED'] = bool(_session_secret)
 app.config['MAX_CONTENT_LENGTH'] = 21 * 1024 * 1024
 app.config['PERMANENT_SESSION_LIFETIME'] = datetime.timedelta(days=7)
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SECURE'] = bool(
+    os.environ.get('RENDER')
+    or os.environ.get('SESSION_COOKIE_SECURE', '').strip().lower() in ('1', 'true', 'yes')
+)
 app.register_blueprint(admin_bp)
 
 # Initialize database schema and default admin account on startup (WSGI & CLI safe)
@@ -46,6 +57,8 @@ try:
     database.seed_db()
     from admin import ensure_admin_table_seeded
     ensure_admin_table_seeded()
+except database.DatabaseError:
+    raise
 except Exception as _startup_e:
     print(f"Startup DB init notice: {_startup_e}")
 
@@ -155,7 +168,7 @@ def get_match_json_state(match_id):
         team1_squad = []
         team2_squad = []
         for row in mp_rows:
-            p_dict = {"id": row['player_id'], "name": row['name']}
+            p_dict = {"id": row['player_id'], "name": row['name'], "team_id": row['team_id']}
             if row['team_id'] == match_state.team1_id:
                 team1_squad.append(p_dict)
             else:
@@ -286,6 +299,10 @@ def get_match_json_state(match_id):
                     dismissal_str = "retired out"
                 elif w_type == "obstructing_field":
                     dismissal_str = "obstructing field"
+                elif w_type in ["handled_ball", "handled the ball"]:
+                    dismissal_str = "handled the ball"
+                elif w_type:
+                    dismissal_str = w_type.replace('_', ' ')
             elif b_data["status"] == "retired_hurt":
                 dismissal_str = "retired hurt"
             elif b_data["status"] == "yet_to_bat":
@@ -642,46 +659,52 @@ def team_add_player(team_id):
 
 # --- TOURNAMENTS ---
 
-@app.route('/tournaments', methods=['GET', 'POST'])
-def tournaments_list():
+def _create_tournament_post():
     conn = get_db_connection()
     cursor = conn.cursor()
-    
-    if request.method == 'POST':
-        name = request.form['name']
-        win_pts = int(request.form.get('win_points', 2))
-        tie_pts = int(request.form.get('tie_points', 1))
-        nr_pts = int(request.form.get('nr_points', 1))
-        selected_teams = request.form.getlist('teams')
-        
-        cursor.execute("INSERT INTO tournaments (name, win_points, tie_points, nr_points) VALUES (?, ?, ?, ?)",
-                       (name, win_pts, tie_pts, nr_pts))
-        t_id = cursor.lastrowid
-        
+    name = request.form['name']
+    win_pts = int(request.form.get('win_points', 2))
+    tie_pts = int(request.form.get('tie_points', 1))
+    nr_pts = int(request.form.get('nr_points', 1))
+    selected_teams = request.form.getlist('teams')
+
+    cursor.execute("INSERT INTO tournaments (name, win_points, tie_points, nr_points) VALUES (?, ?, ?, ?)",
+                   (name, win_pts, tie_pts, nr_pts))
+    t_id = cursor.lastrowid
+
+    for team_id in selected_teams:
+        cursor.execute("INSERT INTO tournament_teams (tournament_id, team_id) VALUES (?, ?)", (t_id, team_id))
+
+    conn.commit()
+    conn.close()
+
+    try:
+        from firestore_sync import sync_document_to_firestore
+        sync_document_to_firestore("tournaments", str(t_id), {
+            "id": t_id,
+            "name": name,
+            "win_points": win_pts,
+            "tie_points": tie_pts,
+            "nr_points": nr_pts
+        })
         for team_id in selected_teams:
-            cursor.execute("INSERT INTO tournament_teams (tournament_id, team_id) VALUES (?, ?)", (t_id, team_id))
-            
-        conn.commit()
-        conn.close()
-
-        try:
-            from firestore_sync import sync_document_to_firestore
-            sync_document_to_firestore("tournaments", str(t_id), {
-                "id": t_id,
-                "name": name,
-                "win_points": win_pts,
-                "tie_points": tie_pts,
-                "nr_points": nr_pts
+            sync_document_to_firestore("tournament_teams", f"{t_id}_{team_id}", {
+                "tournament_id": int(t_id),
+                "team_id": int(team_id)
             })
-            for team_id in selected_teams:
-                sync_document_to_firestore("tournament_teams", f"{t_id}_{team_id}", {
-                    "tournament_id": int(t_id),
-                    "team_id": int(team_id)
-                })
-        except Exception as sync_e:
-            print(f"Notice: sync tournament to Firestore: {sync_e}")
+    except Exception as sync_e:
+        print(f"Notice: sync tournament to Firestore: {sync_e}")
 
-        return redirect(url_for('tournament_detail', tournament_id=t_id))
+    return redirect(url_for('tournament_detail', tournament_id=t_id))
+
+
+@app.route('/tournaments', methods=['GET', 'POST'])
+def tournaments_list():
+    if request.method == 'POST':
+        return _create_tournament_post()
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
         
     cursor.execute("SELECT * FROM tournaments ORDER BY id DESC")
     tournaments = [dict(row) for row in cursor.fetchall()]

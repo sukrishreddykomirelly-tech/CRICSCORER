@@ -30,3 +30,5 @@ Thumbs.db
 .env.*
 !.env.example
 
+.neon
+node_modules/

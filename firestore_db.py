@@ -139,7 +139,17 @@ def get_firestore_client():
 
 
 def is_firestore_configured() -> bool:
-    """Check if Firestore credentials are configured and valid."""
+    """Check if Firestore credentials are configured, valid, and enabled.
+
+    When DATABASE_URL is configured (Neon PostgreSQL), Firestore defaults to
+    disabled unless FIRESTORE_ENABLED is explicitly set to a truthy value.
+    """
+    raw_flag = os.environ.get("FIRESTORE_ENABLED")
+    if raw_flag is not None and raw_flag.strip() != "":
+        if raw_flag.strip().lower() in ("0", "false", "no", "off"):
+            return False
+    elif os.environ.get("DATABASE_URL", "").strip():
+        return False
     try:
         _load_service_account()
         return True
