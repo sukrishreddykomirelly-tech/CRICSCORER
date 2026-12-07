@@ -268,7 +268,12 @@ function setupEventListeners() {
             playerDismissedSelect.disabled = false;
         } else {
             runoutRunsContainer.style.display = "none";
-            playerDismissedSelect.value = "striker"; // default
+            const activeInn = getActiveInnings();
+            if (activeInn && activeInn.striker && activeInn.striker.id) {
+                playerDismissedSelect.value = String(activeInn.striker.id);
+            } else if (playerDismissedSelect.options.length > 0) {
+                playerDismissedSelect.selectedIndex = 0;
+            }
             playerDismissedSelect.disabled = true;
         }
     });
@@ -360,6 +365,30 @@ function setupEventListeners() {
 function getActiveInnings() {
     if (!matchState || matchState.current_innings_idx === -1) return null;
     return matchState.innings[matchState.current_innings_idx];
+}
+
+function getBattingSquad(inn) {
+    if (!matchState || !inn) return [];
+    const batTeamId = Number(inn.batting_team_id);
+    const all = [
+        ...(matchState.team1_squad || []).map(p => ({ ...p, team_id: Number(p.team_id || matchState.team1_id) })),
+        ...(matchState.team2_squad || []).map(p => ({ ...p, team_id: Number(p.team_id || matchState.team2_id) }))
+    ];
+    const filtered = all.filter(p => p.team_id === batTeamId);
+    if (filtered.length > 0) return filtered;
+    return Number(matchState.team1_id) === batTeamId ? (matchState.team1_squad || []) : (matchState.team2_squad || []);
+}
+
+function getBowlingSquad(inn) {
+    if (!matchState || !inn) return [];
+    const bowlTeamId = Number(inn.bowling_team_id);
+    const all = [
+        ...(matchState.team1_squad || []).map(p => ({ ...p, team_id: Number(p.team_id || matchState.team1_id) })),
+        ...(matchState.team2_squad || []).map(p => ({ ...p, team_id: Number(p.team_id || matchState.team2_id) }))
+    ];
+    const filtered = all.filter(p => p.team_id === bowlTeamId);
+    if (filtered.length > 0) return filtered;
+    return Number(matchState.team1_id) === bowlTeamId ? (matchState.team1_squad || []) : (matchState.team2_squad || []);
 }
 
 function handleRunEntry(runs) {
@@ -493,7 +522,7 @@ function openWicketModal() {
     playerDismissedSelect.innerHTML = dismissedHtml;
     
     // Fill fielders (squad list of bowling team)
-    const bowlSquad = inn.bowling_team_id === matchState.team1_id ? matchState.team1_squad : matchState.team2_squad;
+    const bowlSquad = getBowlingSquad(inn);
     let fielderHtml = `<option value="">Select Fielder (optional)...</option>`;
     bowlSquad.forEach(f => {
         fielderHtml += `<option value="${f.id}">${f.name}</option>`;
@@ -501,7 +530,7 @@ function openWicketModal() {
     fielderSelect.innerHTML = fielderHtml;
     
     // Fill new batter options (squad of batting team who haven't batted)
-    const batSquad = inn.batting_team_id === matchState.team1_id ? matchState.team1_squad : matchState.team2_squad;
+    const batSquad = getBattingSquad(inn);
     
     // Get list of batted player IDs from scorecard
     const battedIds = inn.batting_scorecard.map(b => parseInt(b.id));
@@ -579,7 +608,7 @@ function submitWicket() {
     if (!inn) return;
 
     const w_type = wicketTypeSelect.value;
-    const dismissed_id = parseInt(playerDismissedSelect.value);
+    const dismissed_id = parseInt(playerDismissedSelect.value) || (inn.striker ? inn.striker.id : null);
     const f_id = parseInt(fielderSelect.value) || null;
     const new_bat_id = parseInt(newBatterSelect.value) || null;
     const next_str_id = parseInt(nextStrikerSelect.value) || null;
@@ -866,7 +895,7 @@ function renderUI() {
         scoreBowlerRow.style.display = "none";
         
         // Find squad players of bowling team
-        const bowlSquad = inn.bowling_team_id === matchState.team1_id ? matchState.team1_squad : matchState.team2_squad;
+        const bowlSquad = getBowlingSquad(inn);
         // Determine last bowler to prevent consecutive overs
         let lastBowlerId = inn.last_bowler_id || null;
         openBowlerModal(bowlSquad, lastBowlerId);
@@ -909,16 +938,10 @@ function renderInningsTransition() {
     inningsTransitionContainer.style.display = "block";
     
     // Fill selects
-    // Innings 2 BATTING team is Innings 1 BOWLING team!
-    // Convert IDs to numbers for safe matching
-    const inn1BowlingTeamId = Number(inn.bowling_team_id);
-    const inn1BattingTeamId = Number(inn.batting_team_id);
-    const team1Id = Number(matchState.team1_id);
-    
-    // Squad that will BAT in Innings 2 (the team that bowled in Innings 1)
-    const inn2BattingSquad = (inn1BowlingTeamId === team1Id) ? matchState.team1_squad : matchState.team2_squad;
-    // Squad that will BOWL in Innings 2 (the team that batted in Innings 1)
-    const inn2BowlingSquad = (inn1BattingTeamId === team1Id) ? matchState.team1_squad : matchState.team2_squad;
+    // Innings 2 BATTING team is the team that bowled in Innings 1
+    const inn2BattingSquad = getBowlingSquad(inn);
+    // Innings 2 BOWLING team is the team that batted in Innings 1
+    const inn2BowlingSquad = getBattingSquad(inn);
     
     let batterHtml = `<option value="">Select batter...</option>`;
     (inn2BattingSquad || []).forEach(p => {
@@ -1020,8 +1043,8 @@ function openSquadModal() {
         fetch(`/api/team/${inn.bowling_team_id}/players`).then(r => r.json())
     ])
     .then(([batRoster, bowlRoster]) => {
-        const batSquad = inn.batting_team_id === matchState.team1_id ? matchState.team1_squad : matchState.team2_squad;
-        const bowlSquad = inn.bowling_team_id === matchState.team1_id ? matchState.team1_squad : matchState.team2_squad;
+        const batSquad = getBattingSquad(inn);
+        const bowlSquad = getBowlingSquad(inn);
 
         const batRosterList = Array.isArray(batRoster) ? batRoster : (batRoster.players || []);
         const bowlRosterList = Array.isArray(bowlRoster) ? bowlRoster : (bowlRoster.players || []);

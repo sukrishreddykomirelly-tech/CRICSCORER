@@ -315,6 +315,45 @@ class TestAdvancedStatistics(unittest.TestCase):
         self.assertIn(b"Virat Star", res_csv.data)
         self.assertIn(b"CricScorer Advanced Statistics", res_csv.data)
 
+    def test_null_player_dismissed_id_and_non_striker_runout_counted_as_out(self):
+        """Legacy wickets with NULL player_dismissed_id and non-striker run-outs must count as dismissals."""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        # Add match 4 where P1 is caught with NULL player_dismissed_id, and P2 is run out while P1 is on strike.
+        cursor.execute("""
+            INSERT INTO matches (id, team1_id, team2_id, match_format, overs_limit, ground, match_date, status, winner_id)
+            VALUES (4, 1, 2, 'T20', 20, 'Eden', '2026-09-04', 'completed', 2)
+        """)
+        cursor.execute("INSERT INTO match_players (match_id, team_id, player_id, batting_order) VALUES (4, 1, 1, 1)")
+        cursor.execute("INSERT INTO match_players (match_id, team_id, player_id, batting_order) VALUES (4, 1, 2, 2)")
+        cursor.execute("INSERT INTO innings (id, match_id, innings_number, batting_team_id, bowling_team_id, status) VALUES (4, 4, 1, 1, 2, 'completed')")
+        cursor.execute("""
+            INSERT INTO deliveries (innings_id, over_number, ball_of_over, delivery_count, striker_id, non_striker_id, bowler_id,
+                                    runs_batter, is_legal, is_wicket, wicket_type, player_dismissed_id, fielder_id, is_bowler_wicket)
+            VALUES (4, 1, 1, 1, 1, 2, 5, 0, 1, 1, 'caught', NULL, 4, 1)
+        """)
+        cursor.execute("""
+            INSERT INTO deliveries (innings_id, over_number, ball_of_over, delivery_count, striker_id, non_striker_id, bowler_id,
+                                    runs_batter, is_legal, is_wicket, wicket_type, player_dismissed_id, fielder_id, is_bowler_wicket)
+            VALUES (4, 1, 2, 2, 1, 2, 5, 0, 1, 1, 'run_out', 2, 4, 0)
+        """)
+        conn.commit()
+        conn.close()
+
+        # Check player profile counts P1 as out in Match 4 (M1 out, M2 live not-out, M4 out => 3 inn, 1 not-out)
+        prof_p1 = database.get_player_profile(1)
+        self.assertEqual(prof_p1['batting']['innings'], 3)
+        self.assertEqual(prof_p1['batting']['not_outs'], 1)
+        m4_recent = next(r for r in prof_p1['recent'] if r['id'] == 4)
+        self.assertGreater(m4_recent['was_dismissed'], 0)
+
+        # Check statistics engine counts P2's non-striker run-out and P1's NULL-dismissed catch
+        avgs = {r['player_id']: r for r in stats_service.calculate_best_average(min_matches=1)}
+        self.assertEqual(avgs[1]['dismissals'], 2)
+        self.assertEqual(avgs[1]['not_outs'], 0)
+        self.assertEqual(avgs[2]['dismissals'], 2)
+        self.assertEqual(avgs[2]['not_outs'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -341,6 +341,10 @@ def save_delivery(innings_id, d):
 
     conn = get_db_connection()
     cursor = conn.cursor()
+
+    dismissed_id = d.get('player_dismissed_id')
+    if d.get('is_wicket') and dismissed_id is None:
+        dismissed_id = d.get('striker_id')
     
     # Insert delivery
     cursor.execute("""
@@ -355,7 +359,7 @@ def save_delivery(innings_id, d):
         innings_id, d['over_number'], d['ball_of_over'], d['delivery_count'],
         d['striker_id'], d['non_striker_id'], d['bowler_id'],
         d['runs_batter'], d['runs_extras'], d['extra_type'], d['is_legal'],
-        d['is_wicket'], d['wicket_type'], d['player_dismissed_id'], d['fielder_id'],
+        d['is_wicket'], d['wicket_type'], dismissed_id, d['fielder_id'],
         d['is_bowler_wicket'], d['commentary'], d.get('new_batter_id'), d.get('next_striker_id')
     ))
     
@@ -664,8 +668,10 @@ def get_player_profile(player_id):
     cursor.execute("""
         SELECT COUNT(*) 
         FROM deliveries 
-        WHERE player_dismissed_id = ? AND wicket_type NOT IN ('retired_hurt')
-    """, (player_id,))
+        WHERE is_wicket = 1
+          AND (player_dismissed_id = ? OR (player_dismissed_id IS NULL AND striker_id = ?))
+          AND (wicket_type IS NULL OR wicket_type != 'retired_hurt')
+    """, (player_id, player_id))
     dismissals = cursor.fetchone()[0]
     
     not_outs = max(0, bat_innings - dismissals)
@@ -682,7 +688,13 @@ def get_player_profile(player_id):
     high_score = high_row['innings_runs'] if high_row else 0
     # check if not out in that high score innings
     if high_row:
-        cursor.execute("SELECT COUNT(*) FROM deliveries WHERE player_dismissed_id = ? AND innings_id = ?", (player_id, high_row['innings_id']))
+        cursor.execute("""
+            SELECT COUNT(*) FROM deliveries
+            WHERE innings_id = ?
+              AND is_wicket = 1
+              AND (player_dismissed_id = ? OR (player_dismissed_id IS NULL AND striker_id = ?))
+              AND (wicket_type IS NULL OR wicket_type != 'retired_hurt')
+        """, (high_row['innings_id'], player_id, player_id))
         was_out = cursor.fetchone()[0] > 0
         high_score_str = f"{high_score}" if was_out else f"{high_score}*"
     else:
@@ -731,9 +743,11 @@ def get_player_profile(player_id):
     cursor.execute("""
         SELECT COUNT(DISTINCT d.innings_id)
         FROM deliveries d
-        WHERE d.player_dismissed_id = ? AND d.wicket_type NOT IN ('retired_hurt')
+        WHERE d.is_wicket = 1
+          AND (d.player_dismissed_id = ? OR (d.player_dismissed_id IS NULL AND d.striker_id = ?))
+          AND (d.wicket_type IS NULL OR d.wicket_type != 'retired_hurt')
           AND (SELECT COALESCE(SUM(runs_batter), 0) FROM deliveries WHERE striker_id = ? AND innings_id = d.innings_id) = 0
-    """, (player_id, player_id))
+    """, (player_id, player_id, player_id))
     ducks = cursor.fetchone()[0]
 
     # Assemble Batting Stats
@@ -875,7 +889,7 @@ def get_player_profile(player_id):
         SELECT m.id, m.match_date, t1.name AS team1, t2.name AS team2,
                (SELECT SUM(d.runs_batter) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.striker_id = ? AND i.match_id = m.id) AS batter_runs,
                (SELECT COUNT(CASE WHEN d.extra_type IS NULL OR d.extra_type != 'wide' THEN 1 END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.striker_id = ? AND i.match_id = m.id) AS batter_balls,
-               (SELECT COUNT(*) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.player_dismissed_id = ? AND i.match_id = m.id) AS was_dismissed,
+               (SELECT COUNT(*) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.is_wicket = 1 AND (d.player_dismissed_id = ? OR (d.player_dismissed_id IS NULL AND d.striker_id = ?)) AND (d.wicket_type IS NULL OR d.wicket_type != 'retired_hurt') AND i.match_id = m.id) AS was_dismissed,
                (SELECT SUM(CASE WHEN d.is_wicket = 1 AND d.is_bowler_wicket = 1 THEN 1 ELSE 0 END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.bowler_id = ? AND i.match_id = m.id) AS bowler_wkts,
                (SELECT SUM(CASE WHEN d.extra_type = 'wide' THEN 1 + d.runs_extras WHEN d.extra_type = 'noball' THEN 1 + d.runs_batter ELSE d.runs_batter END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.bowler_id = ? AND i.match_id = m.id) AS bowler_runs
         FROM match_players mp
@@ -885,7 +899,7 @@ def get_player_profile(player_id):
         WHERE mp.player_id = ?
         GROUP BY m.id, m.match_date, t1.name, t2.name
         ORDER BY m.id DESC LIMIT 5
-    """, (player_id, player_id, player_id, player_id, player_id, player_id))
+    """, (player_id, player_id, player_id, player_id, player_id, player_id, player_id))
     recent_performances = [dict(row) for row in cursor.fetchall()]
     
     # Get Teams player is part of

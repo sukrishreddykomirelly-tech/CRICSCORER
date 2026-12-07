@@ -560,12 +560,16 @@ def calculate_best_average(min_matches: int = 2, conn=None) -> List[Dict[str, An
                 p.id as player_id,
                 p.name as player_name,
                 p.avatar_url,
-                COALESCE(SUM(d.runs_batter), 0) as runs,
+                COALESCE(SUM(CASE WHEN d.striker_id = p.id THEN d.runs_batter ELSE 0 END), 0) as runs,
                 COUNT(DISTINCT i.id) as innings,
                 COUNT(DISTINCT m.id) as matches,
-                COALESCE(COUNT(CASE WHEN d.is_wicket = 1 AND d.player_dismissed_id = p.id THEN 1 END), 0) as dismissals
+                COALESCE(COUNT(CASE
+                    WHEN d.is_wicket = 1
+                     AND (d.player_dismissed_id = p.id OR (d.player_dismissed_id IS NULL AND d.striker_id = p.id))
+                     AND (d.wicket_type IS NULL OR d.wicket_type != 'retired_hurt')
+                    THEN 1 END), 0) as dismissals
             FROM players p
-            JOIN deliveries d ON d.striker_id = p.id
+            JOIN deliveries d ON (d.striker_id = p.id OR d.player_dismissed_id = p.id)
             JOIN innings i ON d.innings_id = i.id
             JOIN matches m ON i.match_id = m.id
             WHERE m.status = 'completed'
@@ -972,19 +976,24 @@ def calculate_best_innings(conn=None) -> List[Dict[str, Any]]:
                 m.ground,
                 t_opp.name as opponent_name,
                 i.id as innings_id,
-                COALESCE(SUM(d.runs_batter), 0) as runs,
-                COALESCE(COUNT(CASE WHEN d.extra_type != 'wide' OR d.extra_type IS NULL THEN 1 END), 0) as balls,
-                COALESCE(SUM(CASE WHEN d.runs_batter = 4 THEN 1 ELSE 0 END), 0) as fours,
-                COALESCE(SUM(CASE WHEN d.runs_batter = 6 THEN 1 ELSE 0 END), 0) as sixes,
-                COALESCE(COUNT(CASE WHEN d.is_wicket = 1 AND d.player_dismissed_id = p.id THEN 1 END), 0) as dismissed
+                COALESCE(SUM(CASE WHEN d.striker_id = p.id THEN d.runs_batter ELSE 0 END), 0) as runs,
+                COALESCE(COUNT(CASE WHEN d.striker_id = p.id AND (d.extra_type != 'wide' OR d.extra_type IS NULL) THEN 1 END), 0) as balls,
+                COALESCE(SUM(CASE WHEN d.striker_id = p.id AND d.runs_batter = 4 THEN 1 ELSE 0 END), 0) as fours,
+                COALESCE(SUM(CASE WHEN d.striker_id = p.id AND d.runs_batter = 6 THEN 1 ELSE 0 END), 0) as sixes,
+                COALESCE(COUNT(CASE
+                    WHEN d.is_wicket = 1
+                     AND (d.player_dismissed_id = p.id OR (d.player_dismissed_id IS NULL AND d.striker_id = p.id))
+                     AND (d.wicket_type IS NULL OR d.wicket_type != 'retired_hurt')
+                    THEN 1 END), 0) as dismissed
             FROM deliveries d
-            JOIN players p ON d.striker_id = p.id
+            JOIN players p ON (d.striker_id = p.id OR d.player_dismissed_id = p.id)
             JOIN innings i ON d.innings_id = i.id
             JOIN matches m ON i.match_id = m.id
             JOIN teams t_opp ON i.bowling_team_id = t_opp.id
             WHERE m.status = 'completed'
             GROUP BY p.id, p.name, p.avatar_url, m.id, m.match_date, m.ground, t_opp.name, i.id
-            HAVING SUM(d.runs_batter) > 0 OR COUNT(d.id) > 0
+            HAVING SUM(CASE WHEN d.striker_id = p.id THEN d.runs_batter ELSE 0 END) > 0
+                OR COUNT(CASE WHEN d.striker_id = p.id THEN d.id END) > 0
             ORDER BY runs DESC, balls ASC, sixes DESC, fours DESC
             LIMIT 50
         """)
