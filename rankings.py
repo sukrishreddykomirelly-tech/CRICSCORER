@@ -86,14 +86,17 @@ def calculate_player_rankings(conn=None) -> Dict[str, Any]:
 
         # Batting stats
         batting_total_points: Dict[int, float] = {pid: 0.0 for pid in players_dict}
+        batting_raw_points: Dict[int, float] = {pid: 0.0 for pid in players_dict}
         batting_matches_count: Dict[int, int] = {pid: 0 for pid in players_dict}
 
         # Bowling stats
         bowling_total_points: Dict[int, float] = {pid: 0.0 for pid in players_dict}
+        bowling_raw_points: Dict[int, float] = {pid: 0.0 for pid in players_dict}
         bowling_matches_count: Dict[int, int] = {pid: 0 for pid in players_dict}
 
         # Fielding stats
         fielding_total_points: Dict[int, float] = {pid: 0.0 for pid in players_dict}
+        fielding_raw_points: Dict[int, float] = {pid: 0.0 for pid in players_dict}
         fielding_matches_count: Dict[int, int] = {pid: 0 for pid in players_dict}
 
         # 3. Process completed matches chronologically
@@ -143,6 +146,11 @@ def calculate_player_rankings(conn=None) -> Dict[str, Any]:
                     inactivity_streak[pid] = 0
                 else:
                     inactivity_streak[pid] += 1
+                    if inactivity_streak[pid] >= 2:
+                        # Option B: permanently deduct 5% on the 2nd missed match and each consecutive miss thereafter
+                        batting_total_points[pid] *= 0.95
+                        bowling_total_points[pid] *= 0.95
+                        fielding_total_points[pid] *= 0.95
 
             # Accumulate category MVP points and category participation
             # A) Batting: Only matches in which the player actually batted
@@ -162,6 +170,7 @@ def calculate_player_rankings(conn=None) -> Dict[str, Any]:
                 if did_bat:
                     bat_pts = p_stat.get("batting_impact", 0) if p_stat else 0
                     batting_total_points[pid] += bat_pts
+                    batting_raw_points[pid] += bat_pts
                     batting_matches_count[pid] += 1
 
             # B) Bowling: Only matches in which the player actually bowled
@@ -181,6 +190,7 @@ def calculate_player_rankings(conn=None) -> Dict[str, Any]:
                 if did_bowl:
                     bowl_pts = p_stat.get("bowling_impact", 0) if p_stat else 0
                     bowling_total_points[pid] += bowl_pts
+                    bowling_raw_points[pid] += bowl_pts
                     bowling_matches_count[pid] += 1
 
             # C) Fielding: Matches in which the player participated in fielding (Playing XI counts)
@@ -189,6 +199,7 @@ def calculate_player_rankings(conn=None) -> Dict[str, Any]:
                     p_stat = perf_by_id.get(pid)
                     field_pts = p_stat.get("fielding_impact", 0) if p_stat else 0
                     fielding_total_points[pid] += field_pts
+                    fielding_raw_points[pid] += field_pts
                     fielding_matches_count[pid] += 1
 
         # 4. Construct Rankings with Base Ratings, Inactivity Penalties, and 50% Rule
@@ -207,8 +218,8 @@ def calculate_player_rankings(conn=None) -> Dict[str, Any]:
                 b_matches = batting_matches_count[pid]
                 b_pts = batting_total_points[pid]
                 b_avg = b_pts / b_matches
-                b_base_rating = b_avg * 10
-                b_final_rating = b_base_rating * 0.95 if has_penalty else b_base_rating
+                b_base_rating = (batting_raw_points[pid] / b_matches) * 10
+                b_final_rating = b_avg * 10
 
                 batsmen_list.append({
                     "player_id": pid,
@@ -232,8 +243,8 @@ def calculate_player_rankings(conn=None) -> Dict[str, Any]:
                 bw_matches = bowling_matches_count[pid]
                 bw_pts = bowling_total_points[pid]
                 bw_avg = bw_pts / bw_matches
-                bw_base_rating = bw_avg * 10
-                bw_final_rating = bw_base_rating * 0.95 if has_penalty else bw_base_rating
+                bw_base_rating = (bowling_raw_points[pid] / bw_matches) * 10
+                bw_final_rating = bw_avg * 10
 
                 bowlers_list.append({
                     "player_id": pid,
@@ -257,8 +268,8 @@ def calculate_player_rankings(conn=None) -> Dict[str, Any]:
                 f_matches = fielding_matches_count[pid]
                 f_pts = fielding_total_points[pid]
                 f_avg = f_pts / f_matches
-                f_base_rating = f_avg * 10
-                f_final_rating = f_base_rating * 0.95 if has_penalty else f_base_rating
+                f_base_rating = (fielding_raw_points[pid] / f_matches) * 10
+                f_final_rating = f_avg * 10
 
                 fielders_list.append({
                     "player_id": pid,
