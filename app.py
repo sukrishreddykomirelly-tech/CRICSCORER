@@ -93,30 +93,34 @@ def notify_match_update(match_id):
 
 # --- MATCH JSON SERIALIZER ---
 
-def _resolve_player_name(match_state, p_id):
+def _resolve_player_name(match_state, p_id, conn=None):
     if not p_id:
         return ""
     name = match_state.player_names.get(p_id)
     if name and not name.startswith(f"Player {p_id}"):
         return name
+    close_conn = False
     try:
-        conn = get_db_connection()
+        if conn is None:
+            conn = get_db_connection()
+            close_conn = True
         c = conn.cursor()
         c.execute("SELECT name FROM players WHERE id = ?", (p_id,))
         row = c.fetchone()
-        conn.close()
         if row and row['name']:
             match_state.add_player_name(p_id, row['name'])
             return row['name']
     except Exception:
         pass
+    finally:
+        if close_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
     return name or f"Player {p_id}"
 
-def get_match_json_state(match_id):
-    match_state = database.load_match_state(match_id)
-    if not match_state:
-        return None
-        
+def get_match_json_state(match_id, include_awards=False):
     meta = None
     try:
         from firestore_scoring import is_firestore_enabled, firestore_get_match_metadata
@@ -130,60 +134,107 @@ def get_match_json_state(match_id):
             pass
         meta = None
 
-    if meta:
-        team1_name = meta['team1_name']
-        team1_logo = meta['team1_logo']
-        team2_name = meta['team2_name']
-        team2_logo = meta['team2_logo']
-        m_details = meta['m_details']
-        team1_squad = meta['team1_squad']
-        team2_squad = meta['team2_squad']
-    else:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        
-        # Get team names & logos
-        cursor.execute("SELECT name, logo_url FROM teams WHERE id = ?", (match_state.team1_id,))
-        t1_row = cursor.fetchone()
-        cursor.execute("SELECT name, logo_url FROM teams WHERE id = ?", (match_state.team2_id,))
-        t2_row = cursor.fetchone()
-        
-        team1_name = t1_row['name'] if t1_row else "Team 1"
-        team1_logo = t1_row['logo_url'] if t1_row else ""
-        team2_name = t2_row['name'] if t2_row else "Team 2"
-        team2_logo = t2_row['logo_url'] if t2_row else ""
-        
-        # Get match details
-        cursor.execute("SELECT ground, match_date, match_time, tournament_id FROM matches WHERE id = ?", (match_id,))
-        m_details = cursor.fetchone()
-        
-        # Retrieve Squad Rosters
-        cursor.execute("""
-            SELECT mp.team_id, mp.player_id, p.name 
-            FROM match_players mp
-            JOIN players p ON mp.player_id = p.id
-            WHERE mp.match_id = ?
-        """, (match_id,))
-        mp_rows = cursor.fetchall()
-        team1_squad = []
-        team2_squad = []
-        for row in mp_rows:
-            p_dict = {"id": row['player_id'], "name": row['name'], "team_id": row['team_id']}
-            if row['team_id'] == match_state.team1_id:
-                team1_squad.append(p_dict)
-            else:
-                team2_squad.append(p_dict)
-                
-        conn.close()
+    conn = None if meta else get_db_connection()
+    try:
+        match_state = (
+            database.load_match_state(match_id, conn=conn)
+            if conn is not None
+            else database.load_match_state(match_id)
+        )
+        if not match_state:
+            return None
 
-    
+        if meta:
+            team1_name = meta['team1_name']
+            team1_logo = meta['team1_logo']
+            team2_name = meta['team2_name']
+            team2_logo = meta['team2_logo']
+            m_details = meta['m_details']
+            team1_squad = meta['team1_squad']
+            team2_squad = meta['team2_squad']
+            player_teams = {p['id']: p['team_id'] for p in (team1_squad + team2_squad) if 'id' in p and 'team_id' in p}
+        else:
+            cursor = conn.cursor()
+
+            # Get team names & logos
+            cursor.execute("SELECT id, name, logo_url FROM teams WHERE id IN (?, ?)", (match_state.team1_id, match_state.team2_id))
+            team_rows = {r['id']: r for r in cursor.fetchall()}
+            t1_row = team_rows.get(match_state.team1_id)
+            t2_row = team_rows.get(match_state.team2_id)
+
+            team1_name = t1_row['name'] if t1_row else "Team 1"
+            team1_logo = t1_row['logo_url'] if t1_row else ""
+            team2_name = t2_row['name'] if t2_row else "Team 2"
+            team2_logo = t2_row['logo_url'] if t2_row else ""
+
+            # Get match details
+            cursor.execute("SELECT ground, match_date, match_time, tournament_id FROM matches WHERE id = ?", (match_id,))
+            m_details = cursor.fetchone()
+
+            # Retrieve Squad Rosters
+            cursor.execute("""
+                SELECT mp.team_id, mp.player_id, p.name
+                FROM match_players mp
+                JOIN players p ON mp.player_id = p.id
+                WHERE mp.match_id = ?
+            """, (match_id,))
+            mp_rows = cursor.fetchall()
+            team1_squad = []
+            team2_squad = []
+            player_teams = {}
+            for row in mp_rows:
+                p_dict = {"id": row['player_id'], "name": row['name'], "team_id": row['team_id']}
+                player_teams[row['player_id']] = row['team_id']
+                if row['team_id'] == match_state.team1_id:
+                    team1_squad.append(p_dict)
+                else:
+                    team2_squad.append(p_dict)
+
+        return _serialize_match_state_dict(
+            match_id,
+            match_state,
+            team1_name,
+            team1_logo,
+            team2_name,
+            team2_logo,
+            m_details,
+            team1_squad,
+            team2_squad,
+            player_teams=player_teams,
+            include_awards=include_awards,
+            conn=conn,
+        )
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _serialize_match_state_dict(
+    match_id,
+    match_state,
+    team1_name,
+    team1_logo,
+    team2_name,
+    team2_logo,
+    m_details,
+    team1_squad,
+    team2_squad,
+    player_teams=None,
+    include_awards=False,
+    conn=None,
+):
+
+
     innings_list = []
     for inn in match_state.innings:
         # Resolve striker, non-striker, bowler details
         striker_name = match_state.player_names.get(inn.striker_id, "")
         non_striker_name = match_state.player_names.get(inn.non_striker_id, "")
         bowler_name = match_state.player_names.get(inn.bowler_id, "")
-        
+
         # Calculate recent over deliveries (visual format)
         # We group deliveries of the active over
         current_over_number = (inn.balls_bowled // 6) + 1
@@ -211,7 +262,7 @@ def get_match_json_state(match_id):
                     ball_runs = d.get("runs_batter", 0)
                     ball_str = "•" if ball_runs == 0 else str(ball_runs)
                 over_balls_log.append(ball_str)
-                
+
         # Hydrate Batter crease scorecard details
         striker_stats = None
         if inn.striker_id:
@@ -230,7 +281,7 @@ def get_match_json_state(match_id):
                 "sixes": s_data["sixes"],
                 "sr": round((s_data["runs"] * 100) / s_data["balls"], 1) if s_data["balls"] > 0 else 0.0
             }
-            
+
         non_striker_stats = None
         if inn.non_striker_id:
             ns_data = inn.batting_scores.get(inn.non_striker_id, {
@@ -248,7 +299,7 @@ def get_match_json_state(match_id):
                 "sixes": ns_data["sixes"],
                 "sr": round((ns_data["runs"] * 100) / ns_data["balls"], 1) if ns_data["balls"] > 0 else 0.0
             }
-            
+
         # Hydrate Bowler crease scorecard details
         bowler_stats = None
         if inn.bowler_id:
@@ -267,19 +318,19 @@ def get_match_json_state(match_id):
                 "wickets": b_data["wickets"],
                 "econ": round((b_data["runs_conceded"] * 6) / b_data["balls"], 2) if b_data["balls"] > 0 else 0.00
             }
-            
+
         # Compile full scorecard representation
         batting_scorecard = []
         for p_id, b_data in inn.batting_scores.items():
-            p_name = _resolve_player_name(match_state, p_id)
-            
+            p_name = _resolve_player_name(match_state, p_id, conn=conn)
+
             # Construct dismissal text
             dismissal_str = "not out"
             if b_data["status"] == "out":
                 w_type = b_data["dismissal_type"]
                 fielder_n = match_state.player_names.get(b_data["fielder_id"], "")
                 bowler_n = match_state.player_names.get(b_data["bowler_id"], "")
-                
+
                 if w_type == "bowled":
                     dismissal_str = f"b {bowler_n}"
                 elif w_type == "caught":
@@ -307,7 +358,7 @@ def get_match_json_state(match_id):
                 dismissal_str = "retired hurt"
             elif b_data["status"] == "yet_to_bat":
                 continue # don't show yet
-                
+
             batting_scorecard.append({
                 "id": p_id,
                 "name": p_name,
@@ -319,10 +370,10 @@ def get_match_json_state(match_id):
                 "sixes": b_data["sixes"],
                 "sr": round((b_data["runs"] * 100) / b_data["balls"], 1) if b_data["balls"] > 0 else 0.0
             })
-            
+
         bowling_scorecard = []
         for p_id, b_data in inn.bowling_scores.items():
-            p_name = _resolve_player_name(match_state, p_id)
+            p_name = _resolve_player_name(match_state, p_id, conn=conn)
             bowling_scorecard.append({
                 "id": p_id,
                 "name": p_name,
@@ -334,7 +385,7 @@ def get_match_json_state(match_id):
                 "noballs": b_data["noballs"],
                 "econ": round((b_data["runs_conceded"] * 6) / b_data["balls"], 2) if b_data["balls"] > 0 else 0.00
             })
-            
+
         # Get commentary in reverse order (newest first)
         # Get commentary in reverse order (newest first)
         commentary_feed = []
@@ -380,7 +431,7 @@ def get_match_json_state(match_id):
             "fall_of_wickets": inn.fall_of_wickets,
             "last_bowler_id": last_bowler_id
         })
-        
+
     res_dict = {
         "match_id": match_state.match_id,
         "team1_id": match_state.team1_id,
@@ -408,15 +459,33 @@ def get_match_json_state(match_id):
         "current_innings_idx": match_state.current_innings_idx,
         "substitutions": getattr(match_state, 'substitutions', [])
     }
-    
-    try:
-        from awards import calculate_awards
-        res_dict["awards"] = calculate_awards(match_state)
-    except Exception as e:
-        print(f"Error calculating awards: {e}")
+
+    if match_state.status == 'completed':
+        try:
+            res_dict["awards"] = database.get_cached_match_awards(
+                match_id,
+                match_state=match_state,
+                conn=conn,
+                player_teams=player_teams,
+            )
+        except Exception as e:
+            print(f"Error calculating completed awards: {e}")
+            res_dict["awards"] = None
+    elif include_awards:
+        try:
+            from awards import calculate_awards
+            res_dict["awards"] = calculate_awards(match_state, conn=conn, player_teams=player_teams)
+        except Exception as e:
+            print(f"Error calculating provisional awards: {e}")
+            res_dict["awards"] = None
+    else:
         res_dict["awards"] = None
-        
+
     return res_dict
+
+
+from camera_drs import init_camera_drs
+init_camera_drs(app)
 
 # --- PAGE ROUTING ---
 
@@ -433,7 +502,7 @@ def index():
     except Exception as e:
         print(f"Notice getting recent matches on index: {e}")
         recent_matches = []
-    
+
     # Get top active players & teams to show on home dashboard
     players, teams, tournaments = [], [], []
     try:
@@ -462,7 +531,7 @@ def index():
             "bowlers": [],
             "fielders": []
         }
-    
+
     return render_template(
         "index.html",
         live_matches=live_matches,
@@ -512,7 +581,7 @@ def player_create():
         bowling_style = request.form['bowling_style']
         is_keeper = 1 if 'is_keeper' in request.form else 0
         avatar_url = f"https://api.dicebear.com/7.x/bottts/svg?seed={name.replace(' ', '')}"
-        
+
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("""
@@ -535,7 +604,7 @@ def player_create():
             })
         except Exception as sync_e:
             print(f"Notice: sync player to Firestore: {sync_e}")
-        
+
         return redirect(url_for('player_profile', player_id=player_id))
     return render_template("player_create.html")
 
@@ -560,16 +629,16 @@ def team_create():
         name = request.form['name']
         selected_players = request.form.getlist('players')
         logo_url = f"https://api.dicebear.com/7.x/identicon/svg?seed={name.replace(' ', '')}"
-        
+
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("INSERT INTO teams (name, logo_url) VALUES (?, ?)", (name, logo_url))
         team_id = cursor.lastrowid
-        
+
         # Add roster players
         for p_id in selected_players:
             cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_id, p_id))
-            
+
         conn.commit()
         conn.close()
 
@@ -587,9 +656,9 @@ def team_create():
                 })
         except Exception as sync_e:
             print(f"Notice: sync team to Firestore: {sync_e}")
-        
+
         return redirect(url_for('team_profile', team_id=team_id))
-        
+
     return render_template("team_create.html", all_players=all_players)
 
 @app.route('/team/<int:team_id>')
@@ -597,27 +666,27 @@ def team_profile(team_id):
     team_data = database.get_team_profile(team_id)
     if not team_data:
         return "Team not found", 404
-        
+
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
-        SELECT id, name FROM players 
+        SELECT id, name FROM players
         WHERE id NOT IN (SELECT player_id FROM team_players WHERE team_id = ?)
         ORDER BY name
     """, (team_id,))
     available_players = [dict(row) for row in cursor.fetchall()]
     conn.close()
-    
+
     return render_template("team_profile.html", t=team_data, available_players=available_players)
 
 @app.route('/team/<int:team_id>/add_player', methods=['POST'])
 def team_add_player(team_id):
     name = request.form.get('name')
     existing_player_id = request.form.get('existing_player_id')
-    
+
     conn = get_db_connection()
     cursor = conn.cursor()
-    
+
     if existing_player_id:
         player_id = int(existing_player_id)
         cursor.execute("SELECT COUNT(*) FROM team_players WHERE team_id = ? AND player_id = ?", (team_id, player_id))
@@ -628,15 +697,15 @@ def team_add_player(team_id):
         bowling_style = request.form.get('bowling_style', 'None')
         is_keeper = 1 if 'is_keeper' in request.form else 0
         avatar_url = f"https://api.dicebear.com/7.x/bottts/svg?seed={name.replace(' ', '')}"
-        
+
         cursor.execute("""
             INSERT INTO players (name, batting_style, bowling_style, is_keeper, avatar_url)
             VALUES (?, ?, ?, ?, ?)
         """, (name, batting_style, bowling_style, is_keeper, avatar_url))
         player_id = cursor.lastrowid
-        
+
         cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_id, player_id))
-        
+
     conn.commit()
     conn.close()
 
@@ -705,13 +774,13 @@ def tournaments_list():
 
     conn = get_db_connection()
     cursor = conn.cursor()
-        
+
     cursor.execute("SELECT * FROM tournaments ORDER BY id DESC")
     tournaments = [dict(row) for row in cursor.fetchall()]
     cursor.execute("SELECT id, name FROM teams ORDER BY name ASC")
     teams = [dict(row) for row in cursor.fetchall()]
     conn.close()
-    
+
     return render_template("tournaments.html", tournaments=tournaments, teams=teams)
 
 @app.route('/tournament/<int:tournament_id>')
@@ -727,7 +796,7 @@ def tournament_detail(tournament_id):
 def match_create():
     conn = get_db_connection()
     cursor = conn.cursor()
-    
+
     if request.method == 'POST':
         team1_id = int(request.form['team1'])
         team2_id = int(request.form['team2'])
@@ -738,17 +807,17 @@ def match_create():
         match_time = request.form['match_time']
         tournament_id = request.form.get('tournament')
         tournament_id = int(tournament_id) if tournament_id else None
-        
+
         team1_xi = request.form.getlist('team1_xi')
         team2_xi = request.form.getlist('team2_xi')
         single_batting = 1 if 'single_batting' in request.form else 0
-        
+
         cursor.execute("""
             INSERT INTO matches (tournament_id, team1_id, team2_id, match_format, overs_limit, ground, match_date, match_time, status, single_batting)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?)
         """, (tournament_id, team1_id, team2_id, match_format, overs_limit, ground, match_date, match_time, single_batting))
         match_id = cursor.lastrowid
-        
+
         # Insert playing XI rosters
         inserted_players = set()
         for order, p_id in enumerate(team1_xi):
@@ -763,7 +832,7 @@ def match_create():
                 cursor.execute("INSERT INTO match_players (match_id, team_id, player_id, batting_order) VALUES (?, ?, ?, ?)",
                                (match_id, team2_id, p_id, order + 1))
                 inserted_players.add(key)
-            
+
         conn.commit()
         conn.close()
 
@@ -811,35 +880,35 @@ def match_create():
             pass
 
         return redirect(url_for('match_toss', match_id=match_id))
-        
+
     cursor.execute("SELECT id, name FROM teams ORDER BY name ASC")
     teams = [dict(row) for row in cursor.fetchall()]
     cursor.execute("SELECT id, name FROM tournaments ORDER BY name ASC")
     tourneys = [dict(row) for row in cursor.fetchall()]
     conn.close()
-    
+
     return render_template("match_create.html", teams=teams, tournaments=tourneys)
 
 @app.route('/match/<int:match_id>/toss', methods=['GET', 'POST'])
 def match_toss(match_id):
     conn = get_db_connection()
     cursor = conn.cursor()
-    
+
     cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
     match_row = cursor.fetchone()
     if not match_row:
         conn.close()
         return "Match not found", 404
-        
+
     cursor.execute("SELECT name FROM teams WHERE id = ?", (match_row['team1_id'],))
     t1_name = cursor.fetchone()['name']
     cursor.execute("SELECT name FROM teams WHERE id = ?", (match_row['team2_id'],))
     t2_name = cursor.fetchone()['name']
-    
+
     if request.method == 'POST':
         toss_winner_id = int(request.form['toss_winner'])
         toss_decision = request.form['toss_decision']
-        
+
         try:
             from firestore_scoring import is_firestore_enabled, firestore_set_toss
             if is_firestore_enabled():
@@ -848,7 +917,7 @@ def match_toss(match_id):
             pass
 
         cursor.execute("""
-            UPDATE matches 
+            UPDATE matches
             SET toss_winner_id = ?, toss_decision = ?, status = 'toss_done'
             WHERE id = ?
         """, (toss_winner_id, toss_decision, match_id))
@@ -856,7 +925,7 @@ def match_toss(match_id):
         conn.close()
         return redirect(url_for('match_setup_crease', match_id=match_id))
 
-        
+
     conn.close()
     return render_template(
         "match_toss.html",
@@ -871,18 +940,18 @@ def match_toss(match_id):
 def match_setup_crease(match_id):
     conn = get_db_connection()
     cursor = conn.cursor()
-    
+
     # Load match to identify batting team and lists of players
     cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
     match_row = cursor.fetchone()
     if not match_row:
         conn.close()
         return "Match not found", 404
-        
+
     t1, t2 = match_row['team1_id'], match_row['team2_id']
     toss_winner = match_row['toss_winner_id']
     decision = match_row['toss_decision']
-    
+
     # Determine batting/bowling teams for Innings 1
     # If Team A wins toss and decides to bat -> Team A bats, Team B bowls
     # If Team A wins toss and decides to bowl -> Team B bats, Team A bowls
@@ -892,40 +961,40 @@ def match_setup_crease(match_id):
     else:
         bat_team = t2 if decision == 'bat' else t1
         bowl_team = t1 if decision == 'bat' else t2
-        
+
     # Get player squad lists
     cursor.execute("""
-        SELECT mp.player_id, p.name 
+        SELECT mp.player_id, p.name
         FROM match_players mp
         JOIN players p ON mp.player_id = p.id
         WHERE mp.match_id = ? AND mp.team_id = ?
     """, (match_id, bat_team))
     batters = [dict(row) for row in cursor.fetchall()]
-    
+
     cursor.execute("""
-        SELECT mp.player_id, p.name 
+        SELECT mp.player_id, p.name
         FROM match_players mp
         JOIN players p ON mp.player_id = p.id
         WHERE mp.match_id = ? AND mp.team_id = ?
     """, (match_id, bowl_team))
     bowlers = [dict(row) for row in cursor.fetchall()]
-    
+
     if request.method == 'POST':
         striker_id = int(request.form['striker'])
         non_striker_id = int(request.form['non_striker'])
         bowler_id = int(request.form['bowler'])
-        
+
         # Create Innings 1 row
         cursor.execute("""
             INSERT INTO innings (match_id, innings_number, batting_team_id, bowling_team_id, status)
             VALUES (?, 1, ?, ?, 'ongoing')
         """, (match_id, bat_team, bowl_team))
         innings_id = cursor.lastrowid
-        
+
         # Update match status to live and current innings ID
         cursor.execute("UPDATE matches SET status = 'live', current_innings_id = ? WHERE id = ?", (innings_id, match_id))
         conn.commit()
-        
+
         # We need to save an initial setup delivery or just set crease
         # In our hydrated loader, we read the crease batters from the FIRST delivery in the DB.
         # So we MUST write a dummy setup entry or save crease.
@@ -942,11 +1011,11 @@ def match_setup_crease(match_id):
         # Yes! Let's alter the innings table schema to include these, or just write them to a small cache.
         # Set them for the first innings
         cursor.execute("""
-            UPDATE innings 
+            UPDATE innings
             SET current_striker_id = ?, current_non_striker_id = ?, current_bowler_id = ?
             WHERE id = ?
         """, (striker_id, non_striker_id, bowler_id, innings_id))
-        
+
         conn.commit()
         conn.close()
 
@@ -979,10 +1048,10 @@ def match_setup_crease(match_id):
                 })
         except Exception:
             pass
-        
+
         return redirect(url_for('match_scoring_console', match_id=match_id))
 
-        
+
     conn.close()
     return render_template("match_setup_crease.html", match_id=match_id, batters=batters, bowlers=bowlers)
 
@@ -1009,12 +1078,12 @@ def match_scoring_console(match_id):
     cursor.execute("SELECT status, current_innings_id FROM matches WHERE id = ?", (match_id,))
     row = cursor.fetchone()
     conn.close()
-    
+
     if not row:
         return "Match not found", 404
     if row['status'] == 'completed':
         return redirect(url_for('match_view', match_id=match_id))
-        
+
     return render_template("scoring.html", match_id=match_id, innings_id=row['current_innings_id'])
 
 @app.route('/match/<int:match_id>')
@@ -1033,7 +1102,7 @@ def live_stream(match_id):
         state = get_match_json_state(match_id)
         if state:
             yield f"data: {json.dumps(state)}\n\n"
-        
+
         try:
             while True:
                 # Wait for notifications
@@ -1050,24 +1119,66 @@ def live_stream(match_id):
             pass
         finally:
             unsubscribe_from_match(match_id, q)
-            
+
     return Response(event_stream(), mimetype="text/event-stream")
 
 @app.route('/api/match/<int:match_id>/state')
 def api_match_state(match_id):
-    state = get_match_json_state(match_id)
+    include_awards = request.args.get('include_awards', '').strip().lower() in ('1', 'true', 'yes')
+    state = get_match_json_state(match_id, include_awards=include_awards)
     if not state:
         return jsonify({"error": "Match not found"}), 404
     return jsonify(state)
+
+
+@app.route('/api/match/<int:match_id>/awards')
+def api_match_awards(match_id):
+    conn = get_db_connection()
+    try:
+        match_state = database.load_match_state(match_id, conn=conn)
+        if not match_state:
+            return jsonify({"error": "Match not found"}), 404
+
+        cur = conn.cursor()
+        cur.execute("SELECT player_id, team_id FROM match_players WHERE match_id = ?", (match_id,))
+        player_teams = {r['player_id']: r['team_id'] for r in cur.fetchall()}
+
+        if match_state.status == 'completed':
+            awards_data = database.get_cached_match_awards(
+                match_id,
+                match_state=match_state,
+                conn=conn,
+                player_teams=player_teams,
+            )
+            provisional = False
+        else:
+            from awards import calculate_awards
+            awards_data = calculate_awards(match_state, conn=conn, player_teams=player_teams)
+            provisional = True
+
+        return jsonify({
+            "match_id": match_id,
+            "status": match_state.status,
+            "provisional": provisional,
+            "awards": awards_data,
+        })
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 @app.route('/api/match/<int:match_id>/delivery', methods=['POST'])
 def api_add_delivery(match_id):
     req = request.get_json()
     innings_id = req['innings_id']
-    
+
     # Save the delivery details to database
-    save_delivery(innings_id, req)
-    
+    try:
+        save_delivery(innings_id, req)
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
+
     notify_match_update(match_id)
     return jsonify({"success": True})
 
@@ -1075,9 +1186,9 @@ def api_add_delivery(match_id):
 def api_undo_delivery(match_id):
     req = request.get_json()
     innings_id = req['innings_id']
-    
+
     delete_last_delivery(innings_id)
-    
+
     notify_match_update(match_id)
     return jsonify({"success": True})
 
@@ -1086,7 +1197,7 @@ def api_change_bowler(match_id):
     req = request.get_json()
     innings_id = req['innings_id']
     bowler_id = req['bowler_id']
-    
+
     # 1. Update Firestore if enabled
     try:
         from firestore_scoring import is_firestore_enabled, firestore_change_bowler
@@ -1101,15 +1212,21 @@ def api_change_bowler(match_id):
             pass
 
     # 2. Always update local database for guaranteed consistency
+    conn = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("UPDATE innings SET current_bowler_id = ? WHERE id = ?", (bowler_id, innings_id))
         conn.commit()
-        conn.close()
     except Exception as e:
         print(f"Notice updating local DB bowler: {e}")
-    
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     notify_match_update(match_id)
     return jsonify({"success": True})
 
@@ -1119,7 +1236,7 @@ def api_change_batsman(match_id):
     innings_id = req['innings_id']
     striker_id = req.get('striker_id')
     non_striker_id = req.get('non_striker_id')
-    
+
     # 1. Update Firestore if enabled
     try:
         from firestore_scoring import is_firestore_enabled, firestore_change_batsman
@@ -1134,6 +1251,7 @@ def api_change_batsman(match_id):
             pass
 
     # 2. Always update local database for guaranteed consistency
+    conn = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -1142,10 +1260,15 @@ def api_change_batsman(match_id):
         if non_striker_id:
             cursor.execute("UPDATE innings SET current_non_striker_id = ? WHERE id = ?", (non_striker_id, innings_id))
         conn.commit()
-        conn.close()
     except Exception as e:
         print(f"Notice updating local DB batsman: {e}")
-    
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     notify_match_update(match_id)
     return jsonify({"success": True})
 
@@ -1155,7 +1278,7 @@ def api_start_second_innings(match_id):
     striker_id = req['striker_id']
     non_striker_id = req['non_striker_id']
     bowler_id = req['bowler_id']
-    
+
     try:
         from firestore_scoring import is_firestore_enabled, firestore_start_second_innings
         if is_firestore_enabled():
@@ -1167,31 +1290,36 @@ def api_start_second_innings(match_id):
 
     # Get match details to identify team IDs
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
-    m_row = cursor.fetchone()
-    
-    # Innings 1 was batted by:
-    cursor.execute("SELECT batting_team_id, bowling_team_id FROM innings WHERE match_id = ? AND innings_number = 1", (match_id,))
-    inn1_row = cursor.fetchone()
-    
-    # Innings 2 batting team is Innings 1 bowling team
-    bat_team = inn1_row['bowling_team_id']
-    bowl_team = inn1_row['batting_team_id']
-    
-    # Create Innings 2 row
-    cursor.execute("""
-        INSERT INTO innings (match_id, innings_number, batting_team_id, bowling_team_id, status, current_striker_id, current_non_striker_id, current_bowler_id)
-        VALUES (?, 2, ?, ?, 'ongoing', ?, ?, ?)
-    """, (match_id, bat_team, bowl_team, striker_id, non_striker_id, bowler_id))
-    innings_id = cursor.lastrowid
-    
-    cursor.execute("UPDATE matches SET current_innings_id = ? WHERE id = ?", (innings_id, match_id))
-    conn.commit()
-    conn.close()
-    
-    # Rebuild summaries
-    rebuild_and_cache_match_state(match_id)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
+        cursor.fetchone()
+
+        # Innings 1 was batted by:
+        cursor.execute("SELECT batting_team_id, bowling_team_id FROM innings WHERE match_id = ? AND innings_number = 1", (match_id,))
+        inn1_row = cursor.fetchone()
+
+        # Innings 2 batting team is Innings 1 bowling team
+        bat_team = inn1_row['bowling_team_id']
+        bowl_team = inn1_row['batting_team_id']
+
+        # Create Innings 2 row
+        cursor.execute("""
+            INSERT INTO innings (match_id, innings_number, batting_team_id, bowling_team_id, status, current_striker_id, current_non_striker_id, current_bowler_id)
+            VALUES (?, 2, ?, ?, 'ongoing', ?, ?, ?)
+        """, (match_id, bat_team, bowl_team, striker_id, non_striker_id, bowler_id))
+        innings_id = cursor.lastrowid
+
+        cursor.execute("UPDATE matches SET current_innings_id = ? WHERE id = ?", (innings_id, match_id))
+        database.invalidate_match_state_cache(match_id)
+        rebuild_and_cache_match_state(match_id, conn=conn, force_full_replay=True)
+        conn.commit()
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
     notify_match_update(match_id)
     return jsonify({"success": True, "innings_id": innings_id})
 
@@ -1201,7 +1329,7 @@ def api_substitute_player(match_id):
     outgoing_id = int(req['outgoing_id'])
     incoming_id = int(req['incoming_id'])
     team_id = int(req['team_id'])
-    
+
     try:
         from firestore_scoring import is_firestore_enabled, firestore_substitute_player
         if is_firestore_enabled():
@@ -1215,43 +1343,48 @@ def api_substitute_player(match_id):
         pass
 
     conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # 1. Update match_players table
-    cursor.execute("""
-        UPDATE match_players
-        SET player_id = ?
-        WHERE match_id = ? AND team_id = ? AND player_id = ?
-    """, (incoming_id, match_id, team_id, outgoing_id))
-    
-    # 2. Log substitution in substitutions table
-    cursor.execute("SELECT current_innings_id FROM matches WHERE id = ?", (match_id,))
-    curr_inn_row = cursor.fetchone()
-    innings_id = curr_inn_row['current_innings_id'] if curr_inn_row else 0
-    
-    cursor.execute("""
-        INSERT INTO substitutions (match_id, innings_id, outgoing_id, incoming_id)
-        VALUES (?, ?, ?, ?)
-    """, (match_id, innings_id, outgoing_id, incoming_id))
-    
-    # 3. If the outgoing player was active at the crease (striker, non-striker, bowler),
-    # we should also update the innings crease cache!
-    if innings_id:
-        cursor.execute("SELECT current_striker_id, current_non_striker_id, current_bowler_id FROM innings WHERE id = ?", (innings_id,))
-        inn_row = cursor.fetchone()
-        if inn_row:
-            if inn_row['current_striker_id'] == outgoing_id:
-                cursor.execute("UPDATE innings SET current_striker_id = ? WHERE id = ?", (incoming_id, innings_id))
-            if inn_row['current_non_striker_id'] == outgoing_id:
-                cursor.execute("UPDATE innings SET current_non_striker_id = ? WHERE id = ?", (incoming_id, innings_id))
-            if inn_row['current_bowler_id'] == outgoing_id:
-                cursor.execute("UPDATE innings SET current_bowler_id = ? WHERE id = ?", (incoming_id, innings_id))
-                
-    conn.commit()
-    conn.close()
-    
-    # Rebuild match state cache
-    database.rebuild_and_cache_match_state(match_id)
+    try:
+        cursor = conn.cursor()
+
+        # 1. Update match_players table
+        cursor.execute("""
+            UPDATE match_players
+            SET player_id = ?
+            WHERE match_id = ? AND team_id = ? AND player_id = ?
+        """, (incoming_id, match_id, team_id, outgoing_id))
+
+        # 2. Log substitution in substitutions table
+        cursor.execute("SELECT current_innings_id FROM matches WHERE id = ?", (match_id,))
+        curr_inn_row = cursor.fetchone()
+        innings_id = curr_inn_row['current_innings_id'] if curr_inn_row else 0
+
+        cursor.execute("""
+            INSERT INTO substitutions (match_id, innings_id, outgoing_id, incoming_id)
+            VALUES (?, ?, ?, ?)
+        """, (match_id, innings_id, outgoing_id, incoming_id))
+
+        # 3. If the outgoing player was active at the crease (striker, non-striker, bowler),
+        # we should also update the innings crease cache!
+        if innings_id:
+            cursor.execute("SELECT current_striker_id, current_non_striker_id, current_bowler_id FROM innings WHERE id = ?", (innings_id,))
+            inn_row = cursor.fetchone()
+            if inn_row:
+                if inn_row['current_striker_id'] == outgoing_id:
+                    cursor.execute("UPDATE innings SET current_striker_id = ? WHERE id = ?", (incoming_id, innings_id))
+                if inn_row['current_non_striker_id'] == outgoing_id:
+                    cursor.execute("UPDATE innings SET current_non_striker_id = ? WHERE id = ?", (incoming_id, innings_id))
+                if inn_row['current_bowler_id'] == outgoing_id:
+                    cursor.execute("UPDATE innings SET current_bowler_id = ? WHERE id = ?", (incoming_id, innings_id))
+
+        database.invalidate_match_state_cache(match_id)
+        database.rebuild_and_cache_match_state(match_id, conn=conn, force_full_replay=True)
+        conn.commit()
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
     notify_match_update(match_id)
     return jsonify({"success": True})
 
@@ -1260,7 +1393,7 @@ def api_team_players(team_id):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
-        SELECT p.id, p.name 
+        SELECT p.id, p.name
         FROM team_players tp
         JOIN players p ON tp.player_id = p.id
         WHERE tp.team_id = ?
@@ -1295,70 +1428,89 @@ def api_end_match(match_id):
         pass
 
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
-    match_row = cursor.fetchone()
-    if not match_row:
-        conn.close()
-        return jsonify({"error": "Match not found"}), 404
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
+        match_row = cursor.fetchone()
+        if not match_row:
+            return jsonify({"error": "Match not found"}), 404
 
-    # Load match state
-    match_state = database.load_match_state(match_id)
-    winner_id = match_state.winner_id if match_state else None
-    result_margin = match_state.result_margin if match_state else "Match completed"
-    status = "completed"
+        # Load match state using the same connection
+        match_state = database.load_match_state(match_id, conn=conn)
+        winner_id = match_state.winner_id if match_state else None
+        result_margin = match_state.result_margin if match_state else "Match completed"
+        status = "completed"
 
-    if outcome_type == 'abandoned':
-        status = 'abandoned'
-        winner_id = None
-        result_margin = custom_margin or "Match abandoned (No result)"
-    elif outcome_type == 'tied':
-        status = 'completed'
-        winner_id = None
-        result_margin = custom_margin or "Match tied"
-    elif outcome_type == 'custom':
-        status = 'completed'
-        winner_id = int(custom_winner_id) if custom_winner_id and str(custom_winner_id).lower() != 'none' else winner_id
-        result_margin = custom_margin or result_margin
-    else:
-        # Default auto completion
-        status = 'completed'
-        cursor.execute("SELECT batting_team_id, bowling_team_id, total_runs FROM innings WHERE match_id = ? ORDER BY innings_number ASC", (match_id,))
-        inns = cursor.fetchall()
-        if len(inns) >= 2:
-            t1_runs = inns[0]['total_runs']
-            t2_runs = inns[1]['total_runs']
-            if t1_runs > t2_runs:
+        if outcome_type == 'abandoned':
+            status = 'abandoned'
+            winner_id = None
+            result_margin = custom_margin or "Match abandoned (No result)"
+        elif outcome_type == 'tied':
+            status = 'completed'
+            winner_id = None
+            result_margin = custom_margin or "Match tied"
+        elif outcome_type == 'custom':
+            status = 'completed'
+            if custom_winner_id is not None:
+                if str(custom_winner_id).strip().lower() in ('none', ''):
+                    winner_id = None
+                else:
+                    winner_id = int(custom_winner_id)
+            result_margin = custom_margin or result_margin
+        else:
+            # Default auto completion
+            status = 'completed'
+            cursor.execute("SELECT batting_team_id, bowling_team_id, total_runs FROM innings WHERE match_id = ? ORDER BY innings_number ASC", (match_id,))
+            inns = cursor.fetchall()
+            if len(inns) >= 2:
+                t1_runs = inns[0]['total_runs']
+                t2_runs = inns[1]['total_runs']
+                if t1_runs > t2_runs:
+                    winner_id = inns[0]['batting_team_id']
+                    result_margin = f"Won by {t1_runs - t2_runs} runs"
+                elif t2_runs > t1_runs:
+                    winner_id = inns[1]['batting_team_id']
+                    result_margin = "Won by wickets"
+                else:
+                    winner_id = None
+                    result_margin = "Match tied"
+            elif len(inns) == 1:
                 winner_id = inns[0]['batting_team_id']
-                result_margin = f"Won by {t1_runs - t2_runs} runs"
-            elif t2_runs > t1_runs:
-                winner_id = inns[1]['batting_team_id']
-                result_margin = "Won by wickets"
-            else:
-                winner_id = None
-                result_margin = "Match tied"
-        elif len(inns) == 1:
-            winner_id = inns[0]['batting_team_id']
-            result_margin = f"Completed (1st Inn: {inns[0]['total_runs']})"
+                result_margin = f"Completed (1st Inn: {inns[0]['total_runs']})"
 
-    # Update match and innings status
-    cursor.execute("""
-        UPDATE matches
-        SET status = ?, winner_id = ?, result_margin = ?
-        WHERE id = ?
-    """, (status, winner_id, result_margin, match_id))
+        # Update match and innings status
+        cursor.execute("""
+            UPDATE matches
+            SET status = ?, winner_id = ?, result_margin = ?
+            WHERE id = ?
+        """, (status, winner_id, result_margin, match_id))
 
-    cursor.execute("""
-        UPDATE innings
-        SET status = 'completed'
-        WHERE match_id = ? AND status = 'ongoing'
-    """, (match_id,))
+        cursor.execute("""
+            UPDATE innings
+            SET status = 'completed'
+            WHERE match_id = ? AND status = 'ongoing'
+        """, (match_id,))
 
-    conn.commit()
-    conn.close()
+        database.invalidate_match_state_cache(match_id)
+        database.rebuild_and_cache_match_state(match_id, conn=conn, force_full_replay=True)
+        conn.commit()
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
-    # Rebuild state caches and trigger awards/tournament updates
-    database.rebuild_and_cache_match_state(match_id)
+    # Finalize cached match awards and refresh rankings cache on match completion
+    try:
+        database.invalidate_match_awards_cache(match_id)
+        if status == 'completed':
+            database.get_cached_match_awards(match_id, force_refresh=True)
+            database.refresh_player_rankings()
+        else:
+            database.invalidate_rankings_cache()
+    except Exception as cache_err:
+        print(f"Notice refreshing post-match caches: {cache_err}")
+
     notify_match_update(match_id)
 
     return jsonify({
@@ -1371,17 +1523,25 @@ def api_end_match(match_id):
 
 
 # --- DYNAMIC INNINGS CREASE HYDRATION IN LOAD STATE ---
-# We override load_match_state in database.py to read the active crease values 
+# We override load_match_state in database.py to read the active crease values
 # from the innings cache if no deliveries have been bowled yet!
 # This is a critical glue step so that the crease players are known before the first delivery.
 
 original_load_match_state = database.load_match_state
 
-def custom_load_match_state(match_id, is_rebuilding=False):
-    match_state = original_load_match_state(match_id, is_rebuilding)
+def custom_load_match_state(match_id, is_rebuilding=False, conn=None, force_full_replay=False):
+    if conn is not None or force_full_replay:
+        match_state = original_load_match_state(
+            match_id,
+            is_rebuilding,
+            conn=conn,
+            force_full_replay=force_full_replay,
+        )
+    else:
+        match_state = original_load_match_state(match_id, is_rebuilding)
     if not match_state or is_rebuilding:
         return match_state
-        
+
     try:
         from firestore_scoring import is_firestore_enabled
         if is_firestore_enabled():
@@ -1389,44 +1549,47 @@ def custom_load_match_state(match_id, is_rebuilding=False):
     except Exception:
         pass
 
-    conn = get_db_connection()
+    close_conn = False
+    if conn is None:
+        conn = get_db_connection()
+        close_conn = True
 
-    cursor = conn.cursor()
-    
-    # Sync active crease from database cache
-    for inn in match_state.innings:
-        cursor.execute("""
-            SELECT current_striker_id, current_non_striker_id, current_bowler_id 
-            FROM innings WHERE id = ?
-        """, (inn.innings_id,))
-        row = cursor.fetchone()
-        if row:
-            # Overwrite crease batsmen with cache values (which handles manual swaps and wicket selections)
-            if row['current_striker_id'] is not None:
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, current_striker_id, current_non_striker_id, current_bowler_id "
+            "FROM innings WHERE match_id = ?",
+            (match_id,),
+        )
+        inn_rows = {r['id']: r for r in cursor.fetchall()}
+
+        # Sync active crease from database cache
+        for inn in match_state.innings:
+            row = inn_rows.get(inn.innings_id)
+            if row:
+                # Overwrite crease batsmen with cache values (which handles manual swaps and wicket selections)
                 inn.striker_id = row['current_striker_id']
-            else:
-                inn.striker_id = None
-                
-            if row['current_non_striker_id'] is not None:
                 inn.non_striker_id = row['current_non_striker_id']
-            else:
-                inn.non_striker_id = None
-                
-            if row['current_bowler_id'] is not None:
-                # Find the bowler who bowled the last delivery in this innings
-                last_bowler_id = None
-                if inn.deliveries:
-                    last_bowler_id = inn.deliveries[-1].get('bowler_id')
-                
-                # If an over just completed, only restore if the database has a newly selected bowler
-                if inn.balls_bowled > 0 and inn.balls_bowled % 6 == 0:
-                    if row['current_bowler_id'] != last_bowler_id:
+
+                if row['current_bowler_id'] is not None:
+                    # Find the bowler who bowled the last delivery in this innings
+                    last_bowler_id = None
+                    if inn.deliveries:
+                        last_bowler_id = inn.deliveries[-1].get('bowler_id')
+
+                    # If an over just completed, only restore if the database has a newly selected bowler
+                    if inn.balls_bowled > 0 and inn.balls_bowled % 6 == 0:
+                        if row['current_bowler_id'] != last_bowler_id:
+                            inn.bowler_id = row['current_bowler_id']
+                    else:
                         inn.bowler_id = row['current_bowler_id']
-                else:
-                    inn.bowler_id = row['current_bowler_id']
-                
-    conn.close()
-    return match_state
+        return match_state
+    finally:
+        if close_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 # Inject custom loader into database module
 database.load_match_state = custom_load_match_state
@@ -1437,7 +1600,15 @@ if __name__ == '__main__':
     # Initialize DB on start
     database.init_db()
     database.seed_db()
-    
+
     port = int(os.environ.get('PORT', 5000))
     debug_mode = os.environ.get('FLASK_DEBUG', 'False').lower() in ('true', '1', 't')
-    app.run(debug=debug_mode, host='0.0.0.0', port=port)
+    use_https = os.environ.get('CRICSCORER_HTTPS', '0').strip().lower() in ('1', 'true', 'yes')
+    run_kwargs = {"debug": debug_mode, "host": "0.0.0.0", "port": port}
+    if use_https:
+        from camera_drs.certs import ensure_local_tls_cert, get_local_ipv4_addresses, serve_local_https
+        cert_file, key_file = ensure_local_tls_cert()
+        print(f"HTTPS enabled for Android Camera Scoring on IPs: {get_local_ipv4_addresses()} (port {port})")
+        serve_local_https(app, "0.0.0.0", port, cert_file, key_file)
+    else:
+        app.run(**run_kwargs)

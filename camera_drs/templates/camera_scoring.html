@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Camera Scoring + DRS - CricScorer</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="{{ url_for('camera_drs.static', filename='css/camera_scoring.css') }}">
+</head>
+<body>
+    <!-- MANDATORY LANDSCAPE & SESSION START GATE -->
+    <div id="cs-orientation-gate" class="cs-gate">
+        <div class="cs-gate-card">
+            <div class="cs-gate-icon">
+                <i id="cs-gate-icon-fa" class="fa-solid fa-mobile-screen-button"></i>
+            </div>
+            <h2 id="cs-gate-title" class="cs-gate-title">Landscape Orientation Required</h2>
+            <p id="cs-gate-desc" class="cs-gate-desc">
+                CricScorer Camera Scoring + DRS operates strictly in landscape mode. Rotate your phone horizontally and tap below to grant camera access and start recording.
+            </p>
+            <p id="cs-gate-error" style="color:#fca5a5; font-size:0.82rem; margin-bottom:0.85rem; display:none;"></p>
+            <div class="cs-gate-actions">
+                <button id="btn-start-camera-session" type="button" class="cs-btn cs-btn-primary">
+                    <i class="fa-solid fa-video"></i> Lock Landscape &amp; Start Session
+                </button>
+                <a href="{{ url_for('match_scoring_console', match_id=match_id) }}" class="cs-btn">
+                    <i class="fa-solid fa-arrow-left"></i> Back to Scoring
+                </a>
+            </div>
+        </div>
+    </div>
+
+    <!-- MAIN MANDSCAPE SPLIT SCREEN -->
+    <div class="cs-shell">
+        <!-- LEFT SIDE: LIVE CAMERA PREVIEW + MATCH SCORE -->
+        <section class="cs-left">
+            <div class="cs-cam-box">
+                <video id="cs-camera-preview" class="cs-cam-video" autoplay muted playsinline></video>
+
+                <div class="cs-cam-top">
+                    <span id="cs-rec-pill" class="cs-pill">
+                        <span class="cs-dot"></span>
+                        <span id="cs-rec-label">STANDBY</span>
+                    </span>
+                    <span id="cs-memory-pill" class="cs-pill">Memory: 0/2</span>
+                </div>
+
+                <div class="cs-cam-bottom">
+                    <select id="cs-camera-select" class="cs-cam-select" title="Select Camera"></select>
+                    <span id="cs-storage-pill" class="cs-pill">Storage: checking...</span>
+                </div>
+            </div>
+
+            <div id="cs-storage-warning" class="cs-warn-strip"></div>
+
+            <div class="cs-score-card">
+                <div class="cs-score-header">
+                    <span id="cs-team-title" class="cs-team-title">Loading Match...</span>
+                    <div class="cs-main-score">
+                        <span id="cs-runs-wkts" class="cs-runs-wkts">0/0</span>
+                        <span id="cs-overs" class="cs-overs">(0.0)</span>
+                        <span id="cs-crr" class="cs-crr">CRR 0.00</span>
+                    </div>
+                </div>
+                <div id="cs-chase-line" class="cs-chase-line"></div>
+
+                <div class="cs-players-grid">
+                    <div class="cs-player-line striker">
+                        <span class="cs-player-name" id="cs-striker-name">▶ Striker</span>
+                        <span class="cs-player-val" id="cs-striker-fig">0 (0)</span>
+                    </div>
+                    <div class="cs-player-line">
+                        <span class="cs-player-name" id="cs-nonstriker-name">Non-Striker</span>
+                        <span class="cs-player-val" id="cs-nonstriker-fig">0 (0)</span>
+                    </div>
+                </div>
+
+                <div class="cs-bowler-over-row">
+                    <div class="cs-player-line" style="flex:1;">
+                        <span class="cs-player-name" id="cs-bowler-name" style="color:#93c5fd;">Bowler: -</span>
+                        <span class="cs-player-val" id="cs-bowler-fig">0-0 (0.0)</span>
+                    </div>
+                    <div id="cs-over-chips" class="cs-over-chips"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- RIGHT SIDE: TOUCH SCORING KEYPAD + DRS / REPLAY -->
+        <section class="cs-right">
+            <div class="cs-right-topbar">
+                <span id="cs-match-meta" class="cs-match-meta">Match #{{ match_id }}</span>
+                <div class="cs-top-links">
+                    <button id="btn-cs-bowler" type="button" class="cs-mini-btn">
+                        <i class="fa-solid fa-baseball"></i> Bowler
+                    </button>
+                    <a href="{{ url_for('match_view', match_id=match_id) }}" target="_blank" class="cs-mini-btn">
+                        <i class="fa-solid fa-eye"></i> Scorecard
+                    </a>
+                    <a href="{{ url_for('match_scoring_console', match_id=match_id) }}" class="cs-mini-btn">
+                        <i class="fa-solid fa-xmark"></i> Exit
+                    </a>
+                </div>
+            </div>
+
+            <div class="cs-keypad-wrap">
+                <div class="cs-extras-grid">
+                    <button type="button" class="cs-extra-btn" data-extra="wide">WIDE</button>
+                    <button type="button" class="cs-extra-btn" data-extra="noball">NO BALL</button>
+                    <button type="button" class="cs-extra-btn" data-extra="bye">BYE</button>
+                    <button type="button" class="cs-extra-btn" data-extra="legbye">LEG BYE</button>
+                </div>
+
+                <div class="cs-runs-grid">
+                    <button type="button" class="cs-run-btn" data-runs="0">0</button>
+                    <button type="button" class="cs-run-btn" data-runs="1">1</button>
+                    <button type="button" class="cs-run-btn" data-runs="2">2</button>
+                    <button type="button" class="cs-run-btn" data-runs="3">3</button>
+                    <button type="button" class="cs-run-btn b4" data-runs="4">4</button>
+                    <button type="button" class="cs-run-btn" data-runs="5">5</button>
+                    <button type="button" class="cs-run-btn b6" data-runs="6">6</button>
+                    <button type="button" id="btn-cs-wicket" class="cs-run-btn wicket-key">
+                        <i class="fa-solid fa-skull" style="margin-right:0.3rem;"></i> WICKET
+                    </button>
+                </div>
+
+                <div class="cs-actions-grid">
+                    <button type="button" id="btn-cs-undo" class="cs-action-btn undo">
+                        <i class="fa-solid fa-rotate-left"></i> Undo
+                    </button>
+                    <button type="button" id="btn-cs-swap" class="cs-action-btn">
+                        <i class="fa-solid fa-arrows-up-down"></i> Swap
+                    </button>
+                    <button type="button" id="btn-cs-inn2" class="cs-action-btn" style="display:none; border-color:var(--cs-emerald); color:#6ee7b7;">
+                        <i class="fa-solid fa-play"></i> Inn 2
+                    </button>
+                    <button type="button" id="btn-cs-end" class="cs-action-btn end">
+                        <i class="fa-solid fa-flag-checkered"></i> End
+                    </button>
+                </div>
+
+                <button type="button" id="btn-drs-replay" class="cs-drs-btn">
+                    <i class="fa-solid fa-film"></i>
+                    <span id="btn-drs-label">DRS / REPLAY</span>
+                </button>
+            </div>
+        </section>
+    </div>
+
+    <!-- WICKET MODAL -->
+    <div id="cs-wicket-modal" class="cs-modal">
+        <div class="cs-modal-card">
+            <h3 class="cs-modal-title" style="color:#fca5a5;">
+                <i class="fa-solid fa-skull"></i> Record Wicket
+            </h3>
+            <div class="cs-form-grid">
+                <div class="cs-field">
+                    <label for="cs-wicket-type">Dismissal Type</label>
+                    <select id="cs-wicket-type" class="cs-select">
+                        <option value="bowled">Bowled</option>
+                        <option value="caught">Caught</option>
+                        <option value="lbw">LBW</option>
+                        <option value="stumped">Stumped</option>
+                        <option value="run_out">Run Out</option>
+                        <option value="hit_wicket">Hit Wicket</option>
+                        <option value="retired_hurt">Retired Hurt (Not Out)</option>
+                        <option value="retired_out">Retired Out (Wicket)</option>
+                        <option value="obstructing_field">Obstructing the Field</option>
+                    </select>
+                </div>
+                <div class="cs-field">
+                    <label for="cs-player-dismissed">Batter Dismissed</label>
+                    <select id="cs-player-dismissed" class="cs-select" disabled></select>
+                </div>
+                <div id="cs-fielder-field" class="cs-field" style="display:none;">
+                    <label for="cs-fielder-select">Fielder</label>
+                    <select id="cs-fielder-select" class="cs-select"></select>
+                </div>
+                <div id="cs-runout-runs-field" class="cs-field" style="display:none;">
+                    <label for="cs-runout-runs">Completed Runs</label>
+                    <select id="cs-runout-runs" class="cs-select">
+                        <option value="0">0 Runs</option>
+                        <option value="1">1 Run</option>
+                        <option value="2">2 Runs</option>
+                        <option value="3">3 Runs</option>
+                    </select>
+                </div>
+                <div class="cs-field">
+                    <label for="cs-new-batter">Incoming Batter</label>
+                    <select id="cs-new-batter" class="cs-select"></select>
+                </div>
+                <div class="cs-field">
+                    <label for="cs-next-striker">Next Ball Striker</label>
+                    <select id="cs-next-striker" class="cs-select"></select>
+                </div>
+            </div>
+            <div class="cs-modal-footer">
+                <button type="button" id="btn-cs-cancel-wicket" class="cs-btn">Cancel</button>
+                <button type="button" id="btn-cs-confirm-wicket" class="cs-btn cs-btn-danger">Confirm Wicket</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- BOWLER MODAL -->
+    <div id="cs-bowler-modal" class="cs-modal">
+        <div class="cs-modal-card">
+            <h3 class="cs-modal-title"><i class="fa-solid fa-baseball"></i> Select Bowler</h3>
+            <p style="font-size:0.78rem; color:var(--cs-muted); margin-bottom:0.65rem;">
+                A bowler cannot bowl consecutive overs in the same innings.
+            </p>
+            <div class="cs-field">
+                <label for="cs-bowler-select">Available Bowlers</label>
+                <select id="cs-bowler-select" class="cs-select"></select>
+            </div>
+            <div class="cs-modal-footer">
+                <button type="button" id="btn-cs-cancel-bowler" class="cs-btn">Close</button>
+                <button type="button" id="btn-cs-confirm-bowler" class="cs-btn cs-btn-primary">Confirm Bowler</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- INNINGS 2 MODAL -->
+    <div id="cs-inn2-modal" class="cs-modal">
+        <div class="cs-modal-card">
+            <h3 class="cs-modal-title" style="color:var(--cs-emerald);">
+                <i class="fa-solid fa-exchange-alt"></i> Start Innings 2
+            </h3>
+            <div class="cs-field">
+                <label for="cs-inn2-striker">Opening Striker</label>
+                <select id="cs-inn2-striker" class="cs-select"></select>
+            </div>
+            <div class="cs-field">
+                <label for="cs-inn2-nonstriker">Opening Non-Striker</label>
+                <select id="cs-inn2-nonstriker" class="cs-select"></select>
+            </div>
+            <div class="cs-field">
+                <label for="cs-inn2-bowler">Opening Bowler</label>
+                <select id="cs-inn2-bowler" class="cs-select"></select>
+            </div>
+            <div class="cs-modal-footer">
+                <button type="button" id="btn-cs-cancel-inn2" class="cs-btn">Cancel</button>
+                <button type="button" id="btn-cs-confirm-inn2" class="cs-btn cs-btn-primary">Start Innings 2</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- END MATCH MODAL -->
+    <div id="cs-end-modal" class="cs-modal">
+        <div class="cs-modal-card">
+            <h3 class="cs-modal-title" style="color:#fca5a5;">
+                <i class="fa-solid fa-flag-checkered"></i> Conclude &amp; End Match
+            </h3>
+            <div class="cs-field">
+                <label for="cs-end-outcome">Match Outcome</label>
+                <select id="cs-end-outcome" class="cs-select">
+                    <option value="completed">Normal Completion (Auto-detect Winner)</option>
+                    <option value="tied">Match Tied</option>
+                    <option value="abandoned">Match Abandoned / No Result</option>
+                    <option value="custom">Custom Winner &amp; Margin</option>
+                </select>
+            </div>
+            <div id="cs-end-custom" style="display:none;">
+                <div class="cs-field">
+                    <label for="cs-end-winner">Winner Team</label>
+                    <select id="cs-end-winner" class="cs-select"></select>
+                </div>
+                <div class="cs-field">
+                    <label for="cs-end-margin">Result Margin Note</label>
+                    <input type="text" id="cs-end-margin" class="cs-input" placeholder="e.g. Won by 10 runs">
+                </div>
+            </div>
+            <div class="cs-modal-footer">
+                <button type="button" id="btn-cs-cancel-end" class="cs-btn">Cancel</button>
+                <button type="button" id="btn-cs-confirm-end" class="cs-btn cs-btn-danger">Confirm End Match</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- FULL-SCREEN DRS / REPLAY MODAL -->
+    <div id="cs-drs-modal" class="cs-modal drs-modal-full">
+        <div class="drs-stage">
+            <div class="drs-topbar">
+                <div style="display:flex; align-items:center; gap:0.5rem;">
+                    <span class="cs-pill frozen"><i class="fa-solid fa-lock"></i> DRS FROZEN</span>
+                    <span id="drs-segment-label" style="font-size:0.8rem; font-weight:800;">Delivery Replay</span>
+                </div>
+                <div id="drs-segments-tabs" class="drs-segments-tabs"></div>
+            </div>
+
+            <div class="drs-video-area">
+                <video id="drs-video" class="drs-video" playsinline></video>
+                <div id="drs-empty-msg" class="drs-empty-msg" style="display:none;">No video frames captured yet for this segment.</div>
+            </div>
+
+            <div id="drs-overturn-drawer" class="drs-overturn-drawer">
+                <span style="font-size:0.78rem; font-weight:800; color:var(--cs-gold);">
+                    OVERTURN LATEST DELIVERY TO:
+                </span>
+                <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+                    <select id="drs-overturn-type" class="cs-select">
+                        <option value="runs_0">Dot Ball (0 runs)</option>
+                        <option value="runs_1">1 Run</option>
+                        <option value="runs_2">2 Runs</option>
+                        <option value="runs_3">3 Runs</option>
+                        <option value="runs_4">4 Runs (Boundary)</option>
+                        <option value="runs_6">6 Runs (Six)</option>
+                        <option value="wide">Wide (+1)</option>
+                        <option value="noball">No-Ball (+1)</option>
+                        <option value="bye_1">Bye (1 run)</option>
+                        <option value="legbye_1">Leg-Bye (1 run)</option>
+                        <option value="undo_only">Undo Last Delivery Only (Dead Ball / Cancel)</option>
+                    </select>
+                    <button type="button" id="btn-drs-apply-overturn" class="cs-btn cs-btn-danger">
+                        <i class="fa-solid fa-gavel"></i> Apply Overturn &amp; Resume
+                    </button>
+                    <button type="button" id="btn-drs-cancel-overturn" class="cs-btn">Back</button>
+                </div>
+            </div>
+
+            <div class="drs-controls-bar">
+                <div class="drs-seek-row">
+                    <input type="range" id="drs-seek-slider" class="drs-seek-slider" min="0" max="100" step="0.01" value="0">
+                    <span id="drs-time-label" class="drs-time-label">00:00 / 00:00</span>
+                </div>
+
+                <div class="drs-btn-bar">
+                    <div class="drs-playback-group">
+                        <button type="button" id="btn-drs-prev" class="cs-btn"><i class="fa-solid fa-backward-step"></i> Prev</button>
+                        <button type="button" id="btn-drs-play" class="cs-btn cs-btn-primary"><i class="fa-solid fa-play"></i> Play</button>
+                        <button type="button" id="btn-drs-next" class="cs-btn">Next <i class="fa-solid fa-forward-step"></i></button>
+                        <button type="button" class="cs-btn drs-speed-btn" data-speed="0.25">0.25x</button>
+                        <button type="button" class="cs-btn drs-speed-btn" data-speed="0.5">0.5x</button>
+                        <button type="button" class="cs-btn drs-speed-btn active" data-speed="1">1x</button>
+                    </div>
+
+                    <div class="drs-decision-group">
+                        <button type="button" id="btn-drs-confirm-original" class="cs-btn cs-btn-primary">
+                            <i class="fa-solid fa-check"></i> Confirm Original
+                        </button>
+                        <button type="button" id="btn-drs-open-overturn" class="cs-btn cs-btn-gold">
+                            <i class="fa-solid fa-pen-to-square"></i> Overturn Decision
+                        </button>
+                        <button type="button" id="btn-drs-cancel-review" class="cs-btn cs-btn-danger">
+                            <i class="fa-solid fa-xmark"></i> Cancel Review
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- PROCESSING OVERLAY -->
+    <div id="cs-processing-overlay" class="cs-overlay">
+        <div class="cs-overlay-card">
+            <i class="fa-solid fa-circle-notch fa-spin" style="font-size:1.8rem; color:var(--cs-emerald); margin-bottom:0.4rem;"></i>
+            <div id="cs-overlay-title" style="font-weight:800;">Scoring ball...</div>
+            <div id="cs-overlay-sub" style="font-size:0.8rem; color:var(--cs-muted); margin-top:0.2rem;">Please wait...</div>
+        </div>
+    </div>
+
+    <script>
+        window.CAMERA_SCORING_CONFIG = {
+            matchId: {{ match_id }},
+            inningsId: {{ innings_id }}
+        };
+    </script>
+    <script src="{{ url_for('camera_drs.static', filename='js/video_memory.js') }}"></script>
+    <script src="{{ url_for('camera_drs.static', filename='js/camera_recorder.js') }}"></script>
+    <script src="{{ url_for('camera_drs.static', filename='js/drs_replay.js') }}"></script>
+    <script src="{{ url_for('camera_drs.static', filename='js/camera_scoring.js') }}"></script>
+</body>
+</html>

@@ -5,14 +5,24 @@ DATABASE_URL is a configuration error rather than a reason to create a
 temporary local database.
 """
 
+import atexit
 import os
 import re
 import tempfile
+import threading
 import time
 from typing import Any, Iterable, Optional
 
 import psycopg
 from psycopg.rows import tuple_row
+try:
+    from psycopg_pool import ConnectionPool
+except ImportError:  # pragma: no cover - fallback if psycopg_pool is absent
+    ConnectionPool = None
+
+_REAL_PSYCOPG_CONNECT = psycopg.connect
+_PG_POOLS = {}
+_PG_POOL_LOCK = threading.Lock()
 
 
 class DatabaseError(RuntimeError):
@@ -197,10 +207,12 @@ class CompatCursor:
 
 
 class PostgresConnection:
-    """Connection wrapper with SQLite-compatible cursor rows/placeholders."""
+    """Connection wrapper with SQLite-compatible cursor rows/placeholders and safe pool return."""
 
-    def __init__(self, connection):
+    def __init__(self, connection, pool=None):
         self._connection = connection
+        self._pool = pool
+        self._released = False
 
     def cursor(self):
         return CompatCursor(
@@ -215,6 +227,23 @@ class PostgresConnection:
         return self._connection.rollback()
 
     def close(self):
+        if self._released:
+            return None
+        self._released = True
+        if self._pool is not None:
+            try:
+                if not getattr(self._connection, "closed", False):
+                    self._connection.rollback()
+            except Exception:
+                pass
+            try:
+                self._pool.putconn(self._connection)
+            except Exception:
+                try:
+                    self._connection.close()
+                except Exception:
+                    pass
+            return None
         return self._connection.close()
 
     def __enter__(self):
@@ -222,7 +251,18 @@ class PostgresConnection:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        return self._connection.__exit__(exc_type, exc_value, traceback)
+        try:
+            if exc_type is not None:
+                try:
+                    self._connection.rollback()
+                except Exception:
+                    pass
+            if self._pool is None:
+                return self._connection.__exit__(exc_type, exc_value, traceback)
+        finally:
+            if self._pool is not None:
+                self.close()
+        return False
 
     def __getattr__(self, name):
         return getattr(self._connection, name)
@@ -278,6 +318,50 @@ def _get_sqlite_connection():
     return sqlite_conn
 
 
+def _get_or_create_pg_pool(database_url: str):
+    if ConnectionPool is None:
+        return None
+    with _PG_POOL_LOCK:
+        pool = _PG_POOLS.get(database_url)
+        if pool is None or getattr(pool, "closed", False):
+            min_size = int(os.environ.get("PG_POOL_MIN_SIZE", "1"))
+            max_size = int(os.environ.get("PG_POOL_MAX_SIZE", "6"))
+            acq_timeout = float(os.environ.get("PG_POOL_TIMEOUT", "10.0"))
+            pool = ConnectionPool(
+                conninfo=database_url,
+                min_size=max(0, min_size),
+                max_size=max(1, max_size),
+                open=True,
+                timeout=acq_timeout,
+                max_idle=240.0,
+                max_lifetime=1800.0,
+                reconnect_timeout=15.0,
+                num_workers=2,
+                check=ConnectionPool.check_connection,
+                kwargs={
+                    "row_factory": compat_row_factory,
+                    "connect_timeout": 10,
+                    "prepare_threshold": None,
+                },
+            )
+            _PG_POOLS[database_url] = pool
+        return pool
+
+
+def close_pg_pools():
+    """Close all active PostgreSQL connection pools cleanly."""
+    with _PG_POOL_LOCK:
+        for pool in list(_PG_POOLS.values()):
+            try:
+                pool.close()
+            except Exception:
+                pass
+        _PG_POOLS.clear()
+
+
+atexit.register(close_pg_pools)
+
+
 def get_postgres_connection():
     # In automated unit tests without an explicit TEST_DATABASE_URL, preserve SQLite isolation.
     if _is_test_mode():
@@ -296,11 +380,28 @@ def get_postgres_connection():
             )
         return _get_sqlite_connection()
 
+    use_pool = (
+        ConnectionPool is not None
+        and psycopg.connect is _REAL_PSYCOPG_CONNECT
+        and os.environ.get("PG_POOL_DISABLED", "").strip().lower() not in ("1", "true", "yes")
+    )
+
+    if use_pool:
+        try:
+            pool = _get_or_create_pg_pool(database_url)
+            raw_conn = pool.getconn()
+            return PostgresConnection(raw_conn, pool=pool)
+        except Exception as err:
+            raise DatabaseConnectionError(
+                f"Failed to connect to Neon PostgreSQL database pool: {err}"
+            ) from err
+
     try:
         raw_conn = psycopg.connect(
             database_url,
             row_factory=compat_row_factory,
             connect_timeout=10,
+            prepare_threshold=None,
         )
         return PostgresConnection(raw_conn)
     except Exception as err:
@@ -556,6 +657,17 @@ POSTGRES_COMPATIBILITY_ALTERS = [
     "CREATE INDEX IF NOT EXISTS idx_ai_chat_msg_conv ON ai_chat_messages(conversation_id)",
 ]
 
+# Non-destructive performance indexes checked against pg_indexes / sqlite_master before creation.
+# Note: match_players(match_id) is already the leading column of match_players_pkey(match_id, team_id, player_id),
+# so we avoid duplicating it and instead index match_players(player_id) for player profile lookups.
+PERFORMANCE_INDEX_DEFINITIONS = [
+    ("idx_deliveries_innings_id", "deliveries", "innings_id, id"),
+    ("idx_innings_match_id", "innings", "match_id, innings_number"),
+    ("idx_substitutions_match_id", "substitutions", "match_id"),
+    ("idx_match_players_player_id", "match_players", "player_id"),
+    ("idx_matches_status_id", "matches", "status, id"),
+]
+
 
 def ensure_postgres_schema(connection, commit=True):
     raw_connection = getattr(connection, "_connection", connection)
@@ -798,6 +910,9 @@ def ensure_postgres_schema(connection, commit=True):
             "CREATE INDEX IF NOT EXISTS idx_ai_chat_conv_admin ON ai_chat_conversations(admin_username)",
             "CREATE INDEX IF NOT EXISTS idx_ai_chat_conv_expires ON ai_chat_conversations(expires_at)",
             "CREATE INDEX IF NOT EXISTS idx_ai_chat_msg_conv ON ai_chat_messages(conversation_id)",
+        ] + [
+            f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name}({cols})"
+            for idx_name, table_name, cols in PERFORMANCE_INDEX_DEFINITIONS
         ]
         cursor = raw_connection.cursor()
         for statement in sqlite_schema:
@@ -816,3 +931,108 @@ def ensure_postgres_schema(connection, commit=True):
                 print(f"Postgres alter warning: {e}")
     if commit:
         raw_connection.commit()
+
+    # Create non-destructive performance indexes outside transactions via CONCURRENTLY when possible
+    try:
+        db_url = os.environ.get("TEST_DATABASE_URL", "").strip() if _is_test_mode() else os.environ.get("DATABASE_URL", "").strip()
+        if db_url:
+            ensure_postgres_indexes(database_url=db_url, concurrently=True)
+    except Exception as idx_err:
+        print(f"Postgres index creation notice: {idx_err}")
+
+
+def _index_covers_leading_columns(indexdef: str, table_name: str, target_cols: str) -> bool:
+    """Return True if an existing index definition already starts with the exact target column list."""
+    if not indexdef:
+        return False
+    m = re.search(rf"ON\s+(?:public\.)?{re.escape(table_name)}\s+USING\s+\w+\s*\(([^)]+)\)", indexdef, re.IGNORECASE)
+    if not m:
+        return False
+    existing_cols = [c.strip().lower() for c in m.group(1).split(",")]
+    wanted_cols = [c.strip().lower() for c in target_cols.split(",")]
+    return len(existing_cols) >= len(wanted_cols) and existing_cols[:len(wanted_cols)] == wanted_cols
+
+
+def ensure_postgres_indexes(database_url: Optional[str] = None, concurrently: bool = True, dry_run: bool = False):
+    """Inspect valid public indexes (pg_index.indisvalid = true) and create/repair missing ones safely."""
+    if not database_url:
+        database_url = os.environ.get("DATABASE_URL", "").strip()
+    if not database_url:
+        return {
+            "created": [],
+            "reindexed": [],
+            "skipped": [name for name, _, _ in PERFORMANCE_INDEX_DEFINITIONS],
+            "invalid_detected": [],
+            "sql": [],
+        }
+
+    # Direct autocommit connection is required because CREATE INDEX / REINDEX CONCURRENTLY cannot run inside a transaction.
+    conn = psycopg.connect(database_url, autocommit=True, connect_timeout=10, prepare_threshold=None)
+    created = []
+    reindexed = []
+    skipped = []
+    invalid_detected = []
+    executed_sql = []
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    i.relname AS indexname,
+                    t.relname AS tablename,
+                    pg_get_indexdef(i.oid) AS indexdef,
+                    ix.indisvalid AS is_valid
+                FROM pg_index ix
+                JOIN pg_class i ON i.oid = ix.indexrelid
+                JOIN pg_class t ON t.oid = ix.indrelid
+                JOIN pg_namespace n ON n.oid = i.relnamespace
+                WHERE n.nspname = 'public'
+                """
+            )
+            existing_rows = cur.fetchall()
+            valid_names = set()
+            invalid_names = set()
+            valid_by_table = {}
+            for row in existing_rows:
+                idx_name, tbl_name, idx_def = row[0], row[1], row[2]
+                is_valid = bool(row[3]) if len(row) > 3 else True
+                if is_valid:
+                    valid_names.add(idx_name)
+                    valid_by_table.setdefault(tbl_name, []).append(idx_def)
+                else:
+                    invalid_names.add(idx_name)
+
+            conc_kw = "CONCURRENTLY " if concurrently else ""
+            for idx_name, tbl_name, cols in PERFORMANCE_INDEX_DEFINITIONS:
+                if idx_name in invalid_names:
+                    invalid_detected.append(idx_name)
+
+                covered_by_valid = idx_name in valid_names or any(
+                    _index_covers_leading_columns(d, tbl_name, cols) for d in valid_by_table.get(tbl_name, [])
+                )
+                if covered_by_valid:
+                    skipped.append(idx_name)
+                    continue
+
+                if idx_name in invalid_names:
+                    stmt = f"REINDEX INDEX {conc_kw}{idx_name}"
+                    executed_sql.append(stmt)
+                    if not dry_run:
+                        cur.execute(stmt)
+                        reindexed.append(idx_name)
+                else:
+                    stmt = f"CREATE INDEX {conc_kw}IF NOT EXISTS {idx_name} ON {tbl_name}({cols})"
+                    executed_sql.append(stmt)
+                    if not dry_run:
+                        cur.execute(stmt)
+                        created.append(idx_name)
+    finally:
+        conn.close()
+
+    return {
+        "created": created,
+        "reindexed": reindexed,
+        "skipped": skipped,
+        "invalid_detected": invalid_detected,
+        "sql": executed_sql,
+    }

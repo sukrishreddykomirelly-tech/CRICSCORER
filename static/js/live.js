@@ -25,6 +25,10 @@ function setupTabSwitching() {
             
             btn.classList.add("active");
             document.getElementById(`tab-${target}`).classList.add("active");
+
+            if (target === "awards") {
+                loadAwardsOnDemand();
+            }
         });
     });
 }
@@ -823,16 +827,46 @@ function showCareerStatsPopup(playerId, type) {
     .catch(err => console.error("Error loading career stats popup:", err));
 }
 
+let _awardsFetchInFlight = false;
+
+function loadAwardsOnDemand() {
+    const container = document.getElementById("view-awards-container");
+    if (!container || _awardsFetchInFlight) return;
+    _awardsFetchInFlight = true;
+    fetch(`/api/match/${matchId}/awards`)
+        .then(res => res.json())
+        .then(payload => {
+            if (payload && payload.awards) {
+                const badge = payload.provisional
+                    ? `<div style="text-align:right; margin-bottom:0.5rem;"><span class="muted" style="font-size:0.8rem; font-weight:600;">PROVISIONAL LIVE AWARDS</span></div>`
+                    : "";
+                container.innerHTML = badge + renderAwardsHTML(payload.awards);
+            } else {
+                container.innerHTML = `<p class="muted" style="text-align:center; padding: 2rem;">Awards will be calculated here once play begins...</p>`;
+            }
+        })
+        .catch(() => {})
+        .finally(() => {
+            _awardsFetchInFlight = false;
+        });
+}
+
 function renderAwardsTab(state) {
     const container = document.getElementById("view-awards-container");
     if (!container) return;
     
-    if (!state.awards) {
-        container.innerHTML = `<p class="muted" style="text-align:center; padding: 2rem;">Awards will be calculated here once play begins...</p>`;
+    if (state && state.awards) {
+        container.innerHTML = renderAwardsHTML(state.awards);
         return;
     }
-    
-    container.innerHTML = renderAwardsHTML(state.awards);
+
+    const awardsTab = document.getElementById("tab-awards");
+    if (awardsTab && awardsTab.classList.contains("active")) {
+        loadAwardsOnDemand();
+        return;
+    }
+
+    container.innerHTML = `<p class="muted" style="text-align:center; padding: 2rem;">Open the Awards tab to view provisional impact ratings, or wait until match completion.</p>`;
 }
 
 function renderAwardsHTML(awards) {

@@ -132,6 +132,15 @@ def restore_firestore_to_sqlite(conn=None) -> Dict[str, int]:
                 counts[table] = synced_count
             except Exception as table_err:
                 logger.error("Error restoring table %s from Firestore: %s", table, table_err)
+                err_str = str(table_err)
+                if "429" in err_str or "Quota exceeded" in err_str or "ResourceExhausted" in type(table_err).__name__:
+                    logger.warning("Firestore quota exceeded (429); stopping restore early.")
+                    try:
+                        from firestore_scoring import mark_firestore_quota_exceeded
+                        mark_firestore_quota_exceeded(300.0)
+                    except Exception:
+                        pass
+                    break
 
         raw_conn.commit()
 

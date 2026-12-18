@@ -355,7 +355,7 @@ def firestore_get_match_metadata(match_id: int) -> Optional[Dict[str, Any]]:
                 p_name = p_row["name"] if p_row else f"Player {p_id}"
             except Exception:
                 p_name = f"Player {p_id}" 
-        p_dict = {"id": p_id, "name": p_name}
+        p_dict = {"id": p_id, "name": p_name, "team_id": t_id}
         if t_id == team1_id:
             team1_squad.append(p_dict)
         else:

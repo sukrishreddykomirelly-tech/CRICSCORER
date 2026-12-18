@@ -1,24 +1,34 @@
 from database import get_db_connection
 
-def calculate_awards(match_state):
+def calculate_awards(match_state, conn=None, player_teams=None):
     """
-    Calculates the Cricket Impact Rating and Automatic Match Awards for a completed match.
-    Returns a dictionary containing the awards and the performance table breakdown.
+    Calculates the Cricket Impact Rating and Automatic Match Awards for a completed or live match.
+    Accepts optional conn or pre-fetched player_teams mapping to avoid redundant DB connections.
     """
     match_id = match_state.match_id
     players = match_state.player_names
     winner_id = match_state.winner_id
     
-    # 1. Fetch player team mappings
-    player_teams = {}
-    try:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT player_id, team_id FROM match_players WHERE match_id = ?", (match_id,))
-        player_teams = {row['player_id']: row['team_id'] for row in cursor.fetchall()}
-        conn.close()
-    except Exception:
+    # 1. Fetch player team mappings if not provided
+    if player_teams is None:
         player_teams = {}
+        close_conn = False
+        local_conn = conn
+        try:
+            if local_conn is None:
+                local_conn = get_db_connection()
+                close_conn = True
+            cursor = local_conn.cursor()
+            cursor.execute("SELECT player_id, team_id FROM match_players WHERE match_id = ?", (match_id,))
+            player_teams = {row['player_id']: row['team_id'] for row in cursor.fetchall()}
+        except Exception:
+            player_teams = {}
+        finally:
+            if close_conn and local_conn is not None:
+                try:
+                    local_conn.close()
+                except Exception:
+                    pass
 
     # If no players are registered in match_players, use player_names mapping to current innings teams
     if not player_teams and match_state.innings:
@@ -134,6 +144,10 @@ def calculate_awards(match_state):
                 bat_imp += 4
             elif sr >= 100:
                 bat_imp += 2
+
+        # Not Out Bonus (min 15 balls faced)
+        if not p_stat["batting_out"] and balls >= 15:
+            bat_imp += 5
                 
         # Successful Chase proportion contribution
         if chase_innings and p_stat["team_id"] == winner_id and p_stat["team_id"] == chase_innings.batting_team_id:
@@ -153,11 +167,9 @@ def calculate_awards(match_state):
                     break
             
             if team_runs > 0:
-                is_chase_winner = (chase_innings and chase_innings.batting_team_id == winner_id)
                 scored_35_percent = (runs >= team_runs * 0.35)
-                not_out_in_chase = (is_chase_winner and not p_stat["batting_out"] and runs >= 20)
                 
-                if scored_35_percent or not_out_in_chase:
+                if scored_35_percent:
                     bat_imp += 5
                     p_stat["winning_contribution"] = 5
                     

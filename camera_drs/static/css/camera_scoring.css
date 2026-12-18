@@ -1,0 +1,823 @@
+/* camera_scoring.css - Mandatory landscape single-phone Camera Scoring + DRS UI */
+
+:root {
+    --cs-bg: #070b14;
+    --cs-panel: #0f172a;
+    --cs-card: #162033;
+    --cs-border: rgba(255, 255, 255, 0.12);
+    --cs-text: #f8fafc;
+    --cs-muted: #94a3b8;
+    --cs-emerald: #10b981;
+    --cs-gold: #f5c542;
+    --cs-blue: #3b82f6;
+    --cs-red: #ef4444;
+    --cs-indigo: #6366f1;
+    --cs-amber: #f59e0b;
+}
+
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+    width: 100%;
+    height: 100%;
+    background: var(--cs-bg);
+    color: var(--cs-text);
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+    overscroll-behavior: none;
+    user-select: none;
+}
+
+button, select, input {
+    font-family: inherit;
+    touch-action: manipulation;
+}
+
+/* ==================== ORIENTATION / SESSION GATE ==================== */
+
+.cs-gate {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    background: radial-gradient(circle at center, #13203b 0%, #060911 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+}
+
+.cs-gate.hidden {
+    display: none;
+}
+
+.cs-gate-card {
+    max-width: 520px;
+    width: 100%;
+    background: rgba(15, 23, 42, 0.94);
+    border: 1px solid var(--cs-border);
+    border-top: 3px solid var(--cs-emerald);
+    border-radius: 14px;
+    padding: 1.5rem;
+    text-align: center;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+}
+
+.cs-gate-icon {
+    font-size: 2.5rem;
+    color: var(--cs-gold);
+    margin-bottom: 0.75rem;
+}
+
+.cs-gate-title {
+    font-size: 1.25rem;
+    font-weight: 800;
+    margin-bottom: 0.5rem;
+}
+
+.cs-gate-desc {
+    font-size: 0.9rem;
+    color: var(--cs-muted);
+    line-height: 1.45;
+    margin-bottom: 1.15rem;
+}
+
+.cs-gate-actions {
+    display: flex;
+    gap: 0.65rem;
+    justify-content: center;
+    flex-wrap: wrap;
+}
+
+/* ==================== MAIN LANDSCAPE SPLIT LAYOUT ==================== */
+
+.cs-shell {
+    display: grid;
+    grid-template-columns: minmax(280px, 44%) minmax(320px, 56%);
+    width: 100vw;
+    height: 100dvh;
+    overflow: hidden;
+}
+
+/* LEFT COLUMN: Camera preview + live match score */
+.cs-left {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    background: #090e1a;
+    border-right: 1px solid var(--cs-border);
+    padding: 0.45rem;
+    gap: 0.4rem;
+    overflow: hidden;
+}
+
+.cs-cam-box {
+    position: relative;
+    flex: 1 1 54%;
+    min-height: 0;
+    background: #000;
+    border-radius: 10px;
+    border: 1px solid var(--cs-border);
+    overflow: hidden;
+}
+
+.cs-cam-video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.cs-cam-top {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    right: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+    z-index: 4;
+}
+
+.cs-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: 5px;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    background: rgba(9, 14, 26, 0.82);
+    border: 1px solid var(--cs-border);
+    color: #e2e8f0;
+    backdrop-filter: blur(6px);
+}
+
+.cs-pill.rec {
+    background: rgba(185, 28, 28, 0.9);
+    border-color: rgba(252, 165, 165, 0.55);
+    color: #fff;
+}
+
+.cs-pill.frozen {
+    background: rgba(217, 119, 6, 0.92);
+    border-color: rgba(253, 230, 138, 0.7);
+    color: #fff;
+}
+
+.cs-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #fff;
+    animation: cs-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes cs-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+}
+
+.cs-cam-bottom {
+    position: absolute;
+    bottom: 6px;
+    left: 6px;
+    right: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+    z-index: 4;
+}
+
+.cs-cam-select {
+    background: rgba(9, 14, 26, 0.85);
+    color: #f8fafc;
+    border: 1px solid var(--cs-border);
+    border-radius: 5px;
+    padding: 0.2rem 0.4rem;
+    font-size: 0.72rem;
+    max-width: 170px;
+}
+
+.cs-warn-strip {
+    background: rgba(220, 38, 38, 0.22);
+    border: 1px solid rgba(248, 113, 113, 0.55);
+    color: #fecaca;
+    border-radius: 6px;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    display: none;
+}
+
+.cs-warn-strip.visible {
+    display: block;
+}
+
+/* Score Card on Left */
+.cs-score-card {
+    flex: 0 0 auto;
+    background: var(--cs-card);
+    border: 1px solid var(--cs-border);
+    border-radius: 10px;
+    padding: 0.45rem 0.65rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.cs-score-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding-bottom: 0.22rem;
+}
+
+.cs-team-title {
+    font-size: 0.76rem;
+    font-weight: 800;
+    color: var(--cs-gold);
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cs-main-score {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
+}
+
+.cs-runs-wkts {
+    font-size: 1.45rem;
+    font-weight: 900;
+    line-height: 1;
+    color: #fff;
+}
+
+.cs-overs {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #cbd5e1;
+}
+
+.cs-crr {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--cs-emerald);
+}
+
+.cs-chase-line {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--cs-gold);
+    display: none;
+}
+
+.cs-players-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.2rem 0.6rem;
+    font-size: 0.76rem;
+}
+
+.cs-player-line {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.3rem;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.cs-player-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #e2e8f0;
+    font-weight: 600;
+}
+
+.cs-player-line.striker .cs-player-name {
+    color: var(--cs-gold);
+    font-weight: 800;
+}
+
+.cs-player-val {
+    font-weight: 800;
+    color: #fff;
+    flex-shrink: 0;
+}
+
+.cs-bowler-over-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding-top: 0.22rem;
+    font-size: 0.74rem;
+}
+
+.cs-over-chips {
+    display: flex;
+    align-items: center;
+    gap: 0.2rem;
+    overflow: hidden;
+}
+
+.cs-chip {
+    min-width: 20px;
+    height: 20px;
+    padding: 0 4px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.66rem;
+    font-weight: 800;
+    background: rgba(255, 255, 255, 0.12);
+    color: #f8fafc;
+}
+
+.cs-chip.w { background: rgba(239, 68, 68, 0.9); }
+.cs-chip.b4 { background: rgba(59, 130, 246, 0.9); }
+.cs-chip.b6 { background: rgba(16, 185, 129, 0.9); }
+.cs-chip.ex { background: rgba(245, 158, 11, 0.9); color: #111827; }
+
+/* ==================== RIGHT COLUMN: SCORING KEYPAD & DRS ==================== */
+
+.cs-right {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    background: var(--cs-panel);
+    padding: 0.45rem;
+    gap: 0.4rem;
+    overflow: hidden;
+}
+
+.cs-right-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex: 0 0 auto;
+}
+
+.cs-match-meta {
+    font-size: 0.75rem;
+    color: var(--cs-muted);
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cs-top-links {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+}
+
+.cs-mini-btn {
+    background: var(--cs-card);
+    border: 1px solid var(--cs-border);
+    color: var(--cs-text);
+    border-radius: 6px;
+    padding: 0.25rem 0.55rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-decoration: none;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.cs-keypad-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.38rem;
+}
+
+/* Extras Row */
+.cs-extras-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.38rem;
+    flex: 0 0 auto;
+}
+
+.cs-extra-btn {
+    height: clamp(36px, 10dvh, 48px);
+    border-radius: 8px;
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    background: rgba(245, 158, 11, 0.12);
+    color: #fde68a;
+    font-weight: 800;
+    font-size: 0.78rem;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+}
+
+.cs-extra-btn.selected {
+    background: var(--cs-amber);
+    color: #111827;
+    border-color: #fef3c7;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45);
+}
+
+/* Runs Grid */
+.cs-runs-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    grid-template-rows: repeat(2, 1fr);
+    gap: 0.4rem;
+}
+
+.cs-run-btn {
+    border-radius: 10px;
+    border: 1px solid var(--cs-border);
+    background: var(--cs-card);
+    color: #fff;
+    font-size: clamp(1.15rem, 4.2dvh, 1.7rem);
+    font-weight: 900;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    transition: transform 0.08s ease, background 0.12s ease;
+}
+
+.cs-run-btn:active {
+    transform: scale(0.96);
+}
+
+.cs-run-btn.b4 {
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.35), rgba(30, 64, 175, 0.5));
+    border-color: rgba(96, 165, 250, 0.65);
+    color: #bfdbfe;
+}
+
+.cs-run-btn.b6 {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.35), rgba(5, 150, 105, 0.55));
+    border-color: rgba(52, 211, 153, 0.7);
+    color: #a7f3d0;
+}
+
+.cs-run-btn.wicket-key {
+    background: linear-gradient(135deg, rgba(220, 38, 38, 0.45), rgba(153, 27, 27, 0.7));
+    border-color: rgba(248, 113, 113, 0.75);
+    color: #fecaca;
+    font-size: clamp(0.85rem, 2.8dvh, 1.05rem);
+    letter-spacing: 0.04em;
+}
+
+/* Action & DRS Bar */
+.cs-actions-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.38rem;
+    flex: 0 0 auto;
+}
+
+.cs-action-btn {
+    height: clamp(38px, 11dvh, 52px);
+    border-radius: 8px;
+    border: 1px solid var(--cs-border);
+    background: var(--cs-card);
+    color: var(--cs-text);
+    font-weight: 800;
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3rem;
+}
+
+.cs-action-btn.undo {
+    border-color: rgba(148, 163, 184, 0.45);
+}
+
+.cs-action-btn.end {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #fca5a5;
+}
+
+.cs-drs-btn {
+    height: clamp(44px, 12dvh, 56px);
+    width: 100%;
+    border-radius: 10px;
+    border: 2px solid rgba(245, 197, 66, 0.85);
+    background: linear-gradient(135deg, #b45309, #d97706);
+    color: #fff;
+    font-weight: 900;
+    font-size: 0.92rem;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    box-shadow: 0 4px 16px rgba(217, 119, 6, 0.35);
+    flex: 0 0 auto;
+}
+
+.cs-drs-btn:disabled,
+button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+/* ==================== MODALS & DRS REPLAY ==================== */
+
+.cs-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 800;
+    background: rgba(4, 7, 15, 0.88);
+    backdrop-filter: blur(6px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 0.75rem;
+}
+
+.cs-modal.open {
+    display: flex;
+}
+
+.cs-modal-card {
+    background: var(--cs-panel);
+    border: 1px solid var(--cs-border);
+    border-radius: 12px;
+    padding: 1rem;
+    width: min(94vw, 580px);
+    max-height: 92dvh;
+    overflow-y: auto;
+}
+
+.cs-modal-title {
+    font-size: 1.05rem;
+    font-weight: 800;
+    margin-bottom: 0.75rem;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.cs-form-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.6rem;
+}
+
+.cs-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-bottom: 0.55rem;
+}
+
+.cs-field label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--cs-muted);
+    text-transform: uppercase;
+}
+
+.cs-input, .cs-select {
+    background: var(--cs-card);
+    border: 1px solid var(--cs-border);
+    color: #fff;
+    border-radius: 6px;
+    padding: 0.45rem 0.6rem;
+    font-size: 0.85rem;
+}
+
+.cs-modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 0.85rem;
+    flex-wrap: wrap;
+}
+
+.cs-btn {
+    border-radius: 7px;
+    border: 1px solid var(--cs-border);
+    padding: 0.5rem 0.9rem;
+    font-weight: 800;
+    font-size: 0.82rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: #fff;
+    background: var(--cs-card);
+    text-decoration: none;
+}
+
+.cs-btn-primary {
+    background: var(--cs-emerald);
+    border-color: #34d399;
+    color: #052e16;
+}
+
+.cs-btn-danger {
+    background: var(--cs-red);
+    border-color: #fca5a5;
+}
+
+.cs-btn-gold {
+    background: var(--cs-amber);
+    border-color: #fde68a;
+    color: #111827;
+}
+
+/* FULL-SCREEN DRS REPLAY MODAL */
+.drs-modal-full {
+    padding: 0;
+}
+
+.drs-stage {
+    width: 100vw;
+    height: 100dvh;
+    background: #04060c;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.drs-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.4rem 0.75rem;
+    background: rgba(15, 23, 42, 0.96);
+    border-bottom: 1px solid var(--cs-border);
+    flex: 0 0 auto;
+}
+
+.drs-segments-tabs {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    overflow-x: auto;
+}
+
+.drs-seg-tab {
+    padding: 0.3rem 0.6rem;
+    border-radius: 6px;
+    border: 1px solid var(--cs-border);
+    background: var(--cs-card);
+    color: #cbd5e1;
+    font-size: 0.75rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.drs-seg-tab.active {
+    background: var(--cs-gold);
+    color: #111827;
+    border-color: #fef08a;
+}
+
+.drs-video-area {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    background: #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.drs-video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000;
+}
+
+.drs-empty-msg {
+    position: absolute;
+    color: var(--cs-muted);
+    font-size: 0.95rem;
+    text-align: center;
+    padding: 1rem;
+}
+
+.drs-controls-bar {
+    background: rgba(15, 23, 42, 0.98);
+    border-top: 1px solid var(--cs-border);
+    padding: 0.45rem 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    flex: 0 0 auto;
+}
+
+.drs-seek-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.drs-seek-slider {
+    flex: 1;
+    accent-color: var(--cs-gold);
+    cursor: pointer;
+}
+
+.drs-time-label {
+    font-size: 0.75rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: #cbd5e1;
+    min-width: 86px;
+    text-align: right;
+}
+
+.drs-btn-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.drs-playback-group, .drs-decision-group {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+}
+
+.drs-speed-btn.active {
+    background: var(--cs-blue);
+    border-color: #93c5fd;
+}
+
+.drs-overturn-drawer {
+    background: rgba(22, 32, 51, 0.98);
+    border-top: 1px solid rgba(245, 197, 66, 0.4);
+    padding: 0.55rem 0.75rem;
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.drs-overturn-drawer.open {
+    display: flex;
+}
+
+/* Processing / Error Toast */
+.cs-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 950;
+    background: rgba(4, 7, 15, 0.72);
+    display: none;
+    align-items: center;
+    justify-content: center;
+}
+
+.cs-overlay.visible {
+    display: flex;
+}
+
+.cs-overlay-card {
+    background: var(--cs-panel);
+    border: 1px solid var(--cs-border);
+    border-radius: 12px;
+    padding: 1rem 1.5rem;
+    text-align: center;
+}

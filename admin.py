@@ -548,6 +548,9 @@ def player_edit(player_id):
         conn.commit()
         conn.close()
 
+        database.invalidate_match_state_cache()
+        database.invalidate_match_awards_cache()
+        database.invalidate_rankings_cache()
         log_admin_action("update_player", "players", player_id, f"Updated player '{name}'")
         flash(f"Player '{name}' updated successfully!", "success")
         return redirect(url_for('admin.players_list'))
@@ -716,6 +719,9 @@ def team_edit(team_id):
         conn.commit()
         conn.close()
 
+        database.invalidate_match_state_cache()
+        database.invalidate_match_awards_cache()
+        database.invalidate_rankings_cache()
         log_admin_action("update_team", "teams", team_id, f"Updated team '{name}' (squad count: {len(selected_players)})")
         flash(f"Team '{name}' updated successfully! Note: Historical scorecards remain intact.", "success")
         return redirect(url_for('admin.teams_list'))
@@ -1088,6 +1094,9 @@ def match_detail(match_id):
 
             log_admin_action("update_match_metadata", "matches", match_id, f"Updated metadata for Match #{match_id}")
             flash("Match metadata updated successfully!", "success")
+            database.invalidate_match_state_cache(match_id)
+            database.invalidate_match_awards_cache(match_id)
+            database.invalidate_rankings_cache()
             trigger_live_update(match_id)
 
         elif action == 'update_squad':
@@ -1103,6 +1112,9 @@ def match_detail(match_id):
                                (match_id, match['team2_id'], pid, idx + 1))
             conn.commit()
 
+            database.invalidate_match_state_cache(match_id)
+            database.invalidate_match_awards_cache(match_id)
+            database.invalidate_rankings_cache()
             log_admin_action("update_match_squad", "matches", match_id, f"Updated rosters for Match #{match_id}")
             flash("Match rosters updated successfully!", "success")
 
@@ -1164,7 +1176,11 @@ def match_end_admin(match_id):
     conn.close()
 
     try:
+        database.invalidate_match_state_cache(match_id)
         rebuild_and_cache_match_state(match_id)
+        database.invalidate_match_awards_cache(match_id)
+        database.get_cached_match_awards(match_id, force_refresh=True)
+        database.refresh_player_rankings()
         trigger_live_update(match_id)
         log_admin_action("end_match", "matches", match_id, f"Manually concluded Match #{match_id}")
         flash(f"Match #{match_id} concluded and marked as completed.", "success")
@@ -1178,7 +1194,10 @@ def match_end_admin(match_id):
 def match_rebuild_state(match_id):
     """Replays the delivery logs and updates precomputed match summaries and rankings."""
     try:
+        database.invalidate_match_state_cache(match_id)
         rebuild_and_cache_match_state(match_id)
+        database.invalidate_match_awards_cache(match_id)
+        database.invalidate_rankings_cache()
         log_admin_action("rebuild_match_state", "matches", match_id, f"Forced full state rebuild for Match #{match_id}")
         trigger_live_update(match_id)
         flash(f"Match #{match_id} state completely rebuilt and synchronized from ball logs!", "success")
@@ -1210,6 +1229,9 @@ def match_delete(match_id):
     conn.commit()
     conn.close()
 
+    database.invalidate_match_state_cache(match_id)
+    database.invalidate_match_awards_cache(match_id)
+    database.invalidate_rankings_cache()
     log_admin_action("delete_match", "matches", match_id, f"Deleted Match #{match_id}")
     flash(f"Match #{match_id} and all related innings and delivery records deleted.", "success")
     return redirect(url_for('admin.matches_list'))
@@ -1376,7 +1398,10 @@ def delivery_edit(delivery_id):
         conn.close()
 
         # Recalculate full match state from delivery log
+        database.invalidate_match_state_cache(match_id)
         rebuild_and_cache_match_state(match_id)
+        database.invalidate_match_awards_cache(match_id)
+        database.invalidate_rankings_cache()
         trigger_live_update(match_id)
 
         log_admin_action(
@@ -1436,7 +1461,10 @@ def delivery_delete(delivery_id):
     conn.close()
 
     # Full recalculation
+    database.invalidate_match_state_cache(match_id)
     rebuild_and_cache_match_state(match_id)
+    database.invalidate_match_awards_cache(match_id)
+    database.invalidate_rankings_cache()
     trigger_live_update(match_id)
 
     log_admin_action("delete_delivery", "deliveries", delivery_id, f"Deleted ball {ball_desc} from Match #{match_id}")
@@ -1559,6 +1587,7 @@ def match_awards_detail(match_id):
             log_admin_action("clear_awards_override", "match_awards_override", match_id, f"Reset awards to automatic calculation for Match #{match_id}")
             flash("Awards override cleared. Automatic calculations restored.", "info")
 
+        database.invalidate_match_awards_cache(match_id)
         conn.close()
         return redirect(url_for('admin.match_awards_detail', match_id=match_id))
 
@@ -1605,7 +1634,7 @@ def match_awards_detail(match_id):
 @admin_bp.route('/rankings')
 @admin_required
 def rankings_view():
-    player_rankings = rankings.calculate_player_rankings()
+    player_rankings = database.get_player_rankings()
     return render_template(
         'admin/rankings.html',
         rankings=player_rankings
@@ -1616,7 +1645,7 @@ def rankings_view():
 @admin_required
 def rankings_recalculate():
     try:
-        player_rankings = rankings.calculate_player_rankings()
+        player_rankings = database.refresh_player_rankings()
         log_admin_action("recalculate_rankings", "rankings", None, "Full career rankings recalculation executed")
         flash("Career player rankings successfully recalculated and verified!", "success")
     except Exception as e:
@@ -1627,7 +1656,7 @@ def rankings_recalculate():
 @admin_bp.route('/inactivity')
 @admin_required
 def inactivity_view():
-    player_rankings = rankings.calculate_player_rankings()
+    player_rankings = database.get_player_rankings()
     inactivity_list = player_rankings.get('inactivity_tracking', [])
     return render_template(
         'admin/inactivity.html',
@@ -1770,11 +1799,13 @@ def data_health_heal():
         except Exception as e:
             print(f"Error healing match #{mid}: {e}")
 
-    # Recalculate rankings
+    # Recalculate rankings and clear stale caches
+    database.invalidate_match_state_cache()
+    database.invalidate_match_awards_cache()
     try:
-        rankings.calculate_player_rankings()
+        database.refresh_player_rankings()
     except Exception:
-        pass
+        database.invalidate_rankings_cache()
 
     log_admin_action("auto_heal_database", "system", None, f"Executed Auto-Heal over {rebuilt_count} matches")
     flash(f"Auto-Heal complete! Successfully re-synchronized {rebuilt_count} matches and verified all cached states.", "success")
@@ -1883,6 +1914,9 @@ def backup_import():
         restore_firestore_to_sqlite()
     except Exception as sync_exc:
         current_app.logger.warning("Local database restore after backup import: %s", sync_exc)
+    database.invalidate_match_state_cache()
+    database.invalidate_match_awards_cache()
+    database.invalidate_rankings_cache()
 
     log_admin_action(
         "import_firestore_json",
@@ -1910,6 +1944,9 @@ def backup_sync_firestore():
     try:
         from firestore_sync import restore_firestore_to_sqlite
         counts = restore_firestore_to_sqlite()
+        database.invalidate_match_state_cache()
+        database.invalidate_match_awards_cache()
+        database.invalidate_rankings_cache()
         total = sum(counts.values())
         log_admin_action(
             "sync_firestore_to_local",
