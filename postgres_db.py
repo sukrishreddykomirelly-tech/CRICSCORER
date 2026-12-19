@@ -11,6 +11,7 @@ import re
 import tempfile
 import threading
 import time
+import weakref
 from typing import Any, Iterable, Optional
 
 import psycopg
@@ -125,9 +126,10 @@ def _convert_qmark_placeholders(query: str) -> str:
 class CompatCursor:
     """Small cursor adapter that preserves the current database.py contract."""
 
-    def __init__(self, cursor, connection):
+    def __init__(self, cursor, connection, owner=None):
         self._cursor = cursor
         self._connection = connection
+        self._owner = owner
         self.lastrowid: Optional[int] = None
 
     def execute(self, query: str, params=None):
@@ -206,6 +208,33 @@ class CompatCursor:
         return getattr(self._cursor, name)
 
 
+def _release_pooled_connection(raw_connection, pool, released_state, release_lock):
+    """Idempotently release a raw connection back to the pool or close it."""
+    with release_lock:
+        if released_state[0]:
+            return None
+        released_state[0] = True
+    if pool is not None:
+        try:
+            if getattr(raw_connection, "closed", False) is not True:
+                raw_connection.rollback()
+        except Exception:
+            pass
+        try:
+            pool.putconn(raw_connection)
+        except Exception:
+            try:
+                raw_connection.close()
+            except Exception:
+                pass
+        return None
+    if getattr(raw_connection, "closed", False) is not True:
+        close_fn = getattr(raw_connection, "close", None)
+        if callable(close_fn):
+            return close_fn()
+    return None
+
+
 class PostgresConnection:
     """Connection wrapper with SQLite-compatible cursor rows/placeholders and safe pool return."""
 
@@ -213,11 +242,26 @@ class PostgresConnection:
         self._connection = connection
         self._pool = pool
         self._released = False
+        self._release_lock = threading.Lock()
+        self._released_state = [False]
+        self._finalizer = (
+            weakref.finalize(
+                self,
+                _release_pooled_connection,
+                connection,
+                pool,
+                self._released_state,
+                self._release_lock,
+            )
+            if pool is not None
+            else None
+        )
 
     def cursor(self):
         return CompatCursor(
             self._connection.cursor(row_factory=compat_row_factory),
             self._connection,
+            owner=self,
         )
 
     def commit(self):
@@ -227,24 +271,19 @@ class PostgresConnection:
         return self._connection.rollback()
 
     def close(self):
-        if self._released:
-            return None
-        self._released = True
-        if self._pool is not None:
-            try:
-                if not getattr(self._connection, "closed", False):
-                    self._connection.rollback()
-            except Exception:
-                pass
-            try:
-                self._pool.putconn(self._connection)
-            except Exception:
-                try:
-                    self._connection.close()
-                except Exception:
-                    pass
-            return None
-        return self._connection.close()
+        with self._release_lock:
+            if self._released or self._released_state[0]:
+                return None
+            self._released = True
+            finalizer = self._finalizer
+        if finalizer is not None:
+            return finalizer()
+        return _release_pooled_connection(
+            self._connection,
+            self._pool,
+            self._released_state,
+            self._release_lock,
+        )
 
     def __enter__(self):
         self._connection.__enter__()
@@ -342,6 +381,10 @@ def _get_or_create_pg_pool(database_url: str):
                     "row_factory": compat_row_factory,
                     "connect_timeout": 10,
                     "prepare_threshold": None,
+                    "keepalives": 1,
+                    "keepalives_idle": 30,
+                    "keepalives_interval": 10,
+                    "keepalives_count": 3,
                 },
             )
             _PG_POOLS[database_url] = pool
@@ -402,6 +445,10 @@ def get_postgres_connection():
             row_factory=compat_row_factory,
             connect_timeout=10,
             prepare_threshold=None,
+            keepalives=1,
+            keepalives_idle=30,
+            keepalives_interval=10,
+            keepalives_count=3,
         )
         return PostgresConnection(raw_conn)
     except Exception as err:

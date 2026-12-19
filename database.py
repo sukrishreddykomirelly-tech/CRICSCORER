@@ -243,98 +243,104 @@ def restore_firestore_data():
 
 
 def seed_db():
+    conn = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
-        
+
         # Check if players table already has seed data
         cursor.execute("SELECT COUNT(*) FROM players")
         if cursor.fetchone()[0] > 0:
-            conn.close()
             return
     except Exception as e:
         print(f"Notice: seed_db check encountered: {e}")
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
         return
 
-        
-    # Add Legendary Players
-    players = [
-        # Batters
-        ("Virat Kohli", "Right-hand bat", "Right-arm medium", 0, "/static/images/avatars/avatar1.svg"),
-        ("Virat Kohli", "Right-hand bat", "Right-arm medium", 0, "/static/images/avatars/avatar1.svg"), # duplicate guard in seeding
-    ]
-    # We will insert standard set of players
-    seed_players = [
-        ("Virat Kohli", "Right-hand bat", "Right-arm medium", 0),
-        ("Rohit Sharma", "Right-hand bat", "Right-arm offbreak", 0),
-        ("MS Dhoni", "Right-hand bat", "Right-arm medium", 1),
-        ("Sachin Tendulkar", "Right-hand bat", "Right-arm legbreak", 0),
-        ("Steve Smith", "Right-hand bat", "Right-arm legbreak", 0),
-        ("Joe Root", "Right-hand bat", "Right-arm offbreak", 0),
-        ("AB de Villiers", "Right-hand bat", "Right-arm medium", 1),
-        ("Ben Stokes", "Left-hand bat", "Right-arm fast-medium", 0),
-        
-        # Bowlers
-        ("Jasprit Bumrah", "Right-hand bat", "Right-arm fast", 0),
-        ("Rashid Khan", "Right-hand bat", "Right-arm legbreak", 0),
-        ("Mitchell Starc", "Left-hand bat", "Left-arm fast", 0),
-        ("Trent Boult", "Right-hand bat", "Left-arm fast-medium", 0),
-        ("Ravindra Jadeja", "Left-hand bat", "Slow left-arm orthodox", 0),
-        ("Ravichandran Ashwin", "Right-hand bat", "Right-arm offbreak", 0),
-        
-        # Additional batters & all-rounders to make XIs
-        ("Hardik Pandya", "Right-hand bat", "Right-arm fast-medium", 0),
-        ("KL Rahul", "Right-hand bat", "None", 1),
-        ("Shikhar Dhawan", "Left-hand bat", "None", 0),
-        ("Suryakumar Yadav", "Right-hand bat", "None", 0),
-        ("Kane Williamson", "Right-hand bat", "Right-arm offbreak", 0),
-        ("Glenn Maxwell", "Right-hand bat", "Right-arm offbreak", 0),
-        ("Jos Buttler", "Right-hand bat", "None", 1),
-        ("Jofra Archer", "Right-hand bat", "Right-arm fast", 0)
-    ]
+    try:
+        # Add Legendary Players
+        players = [
+            # Batters
+            ("Virat Kohli", "Right-hand bat", "Right-arm medium", 0, "/static/images/avatars/avatar1.svg"),
+            ("Virat Kohli", "Right-hand bat", "Right-arm medium", 0, "/static/images/avatars/avatar1.svg"), # duplicate guard in seeding
+        ]
+        # We will insert standard set of players
+        seed_players = [
+            ("Virat Kohli", "Right-hand bat", "Right-arm medium", 0),
+            ("Rohit Sharma", "Right-hand bat", "Right-arm offbreak", 0),
+            ("MS Dhoni", "Right-hand bat", "Right-arm medium", 1),
+            ("Sachin Tendulkar", "Right-hand bat", "Right-arm legbreak", 0),
+            ("Steve Smith", "Right-hand bat", "Right-arm legbreak", 0),
+            ("Joe Root", "Right-hand bat", "Right-arm offbreak", 0),
+            ("AB de Villiers", "Right-hand bat", "Right-arm medium", 1),
+            ("Ben Stokes", "Left-hand bat", "Right-arm fast-medium", 0),
+
+            # Bowlers
+            ("Jasprit Bumrah", "Right-hand bat", "Right-arm fast", 0),
+            ("Rashid Khan", "Right-hand bat", "Right-arm legbreak", 0),
+            ("Mitchell Starc", "Left-hand bat", "Left-arm fast", 0),
+            ("Trent Boult", "Right-hand bat", "Left-arm fast-medium", 0),
+            ("Ravindra Jadeja", "Left-hand bat", "Slow left-arm orthodox", 0),
+            ("Ravichandran Ashwin", "Right-hand bat", "Right-arm offbreak", 0),
+
+            # Additional batters & all-rounders to make XIs
+            ("Hardik Pandya", "Right-hand bat", "Right-arm fast-medium", 0),
+            ("KL Rahul", "Right-hand bat", "None", 1),
+            ("Shikhar Dhawan", "Left-hand bat", "None", 0),
+            ("Suryakumar Yadav", "Right-hand bat", "None", 0),
+            ("Kane Williamson", "Right-hand bat", "Right-arm offbreak", 0),
+            ("Glenn Maxwell", "Right-hand bat", "Right-arm offbreak", 0),
+            ("Jos Buttler", "Right-hand bat", "None", 1),
+            ("Jofra Archer", "Right-hand bat", "Right-arm fast", 0)
+        ]
+
+        player_ids = []
+        for name, bat, bowl, keeper in seed_players:
+            # Give simple generic SVG path or default URL
+            avatar = f"https://api.dicebear.com/7.x/bottts/svg?seed={name.replace(' ', '')}"
+            cursor.execute("INSERT INTO players (name, batting_style, bowling_style, is_keeper, avatar_url) VALUES (?, ?, ?, ?, ?)",
+                           (name, bat, bowl, keeper, avatar))
+            player_ids.append(cursor.lastrowid)
+
+        # Add Teams
+        teams = [
+            ("Apex Titans", "https://api.dicebear.com/7.x/identicon/svg?seed=Titans"),
+            ("Velocity Strykers", "https://api.dicebear.com/7.x/identicon/svg?seed=Strykers"),
+            ("Desert Vipers", "https://api.dicebear.com/7.x/identicon/svg?seed=Vipers")
+        ]
+
+        team_ids = []
+        for name, logo in teams:
+            cursor.execute("INSERT INTO teams (name, logo_url) VALUES (?, ?)", (name, logo))
+            team_ids.append(cursor.lastrowid)
+
+        # Map Players to Teams
+        # Titans get first 11
+        for p_id in player_ids[:11]:
+            cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_ids[0], p_id))
+        # Strykers get next 11
+        for p_id in player_ids[11:22]:
+            cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_ids[1], p_id))
+        # Desert Vipers get a mix of players
+        for p_id in [player_ids[0], player_ids[2], player_ids[4], player_ids[6], player_ids[8], player_ids[10], player_ids[12], player_ids[14], player_ids[16]]:
+            cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_ids[2], p_id))
+
+        # Add a sample Tournament
+        cursor.execute("INSERT INTO tournaments (name, win_points, tie_points, nr_points) VALUES (?, ?, ?, ?)",
+                       ("Ultimate Champions League 2026", 2, 1, 1))
+        tourney_id = cursor.lastrowid
     
-    player_ids = []
-    for name, bat, bowl, keeper in seed_players:
-        # Give simple generic SVG path or default URL
-        avatar = f"https://api.dicebear.com/7.x/bottts/svg?seed={name.replace(' ', '')}"
-        cursor.execute("INSERT INTO players (name, batting_style, bowling_style, is_keeper, avatar_url) VALUES (?, ?, ?, ?, ?)",
-                       (name, bat, bowl, keeper, avatar))
-        player_ids.append(cursor.lastrowid)
-        
-    # Add Teams
-    teams = [
-        ("Apex Titans", "https://api.dicebear.com/7.x/identicon/svg?seed=Titans"),
-        ("Velocity Strykers", "https://api.dicebear.com/7.x/identicon/svg?seed=Strykers"),
-        ("Desert Vipers", "https://api.dicebear.com/7.x/identicon/svg?seed=Vipers")
-    ]
-    
-    team_ids = []
-    for name, logo in teams:
-        cursor.execute("INSERT INTO teams (name, logo_url) VALUES (?, ?)", (name, logo))
-        team_ids.append(cursor.lastrowid)
-        
-    # Map Players to Teams
-    # Titans get first 11
-    for p_id in player_ids[:11]:
-        cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_ids[0], p_id))
-    # Strykers get next 11
-    for p_id in player_ids[11:22]:
-        cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_ids[1], p_id))
-    # Desert Vipers get a mix of players
-    for p_id in [player_ids[0], player_ids[2], player_ids[4], player_ids[6], player_ids[8], player_ids[10], player_ids[12], player_ids[14], player_ids[16]]:
-        cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_ids[2], p_id))
-        
-    # Add a sample Tournament
-    cursor.execute("INSERT INTO tournaments (name, win_points, tie_points, nr_points) VALUES (?, ?, ?, ?)",
-                   ("Ultimate Champions League 2026", 2, 1, 1))
-    tourney_id = cursor.lastrowid
-    
-    # Map teams to tournament
-    for t_id in team_ids:
-        cursor.execute("INSERT INTO tournament_teams (tournament_id, team_id) VALUES (?, ?)", (tourney_id, t_id))
-        
-    conn.commit()
-    conn.close()
+        # Map teams to tournament
+        for t_id in team_ids:
+            cursor.execute("INSERT INTO tournament_teams (tournament_id, team_id) VALUES (?, ?)", (tourney_id, t_id))
+
+        conn.commit()
+    finally:
+        conn.close()
 
 # --- REPLAY ENGINE LOAD & SAVE STATE ---
 
@@ -1021,41 +1027,43 @@ def rebuild_and_cache_match_state(match_id, conn=None, force_full_replay=True):
 
 def search_all(query):
     conn = get_db_connection()
-    cursor = conn.cursor()
-    q = f"%{query}%"
-    
-    # Players
-    cursor.execute("SELECT id, name, batting_style, bowling_style, avatar_url FROM players WHERE name LIKE ? LIMIT 10", (q,))
-    players = [dict(row) for row in cursor.fetchall()]
-    
-    # Teams
-    cursor.execute("SELECT id, name, logo_url FROM teams WHERE name LIKE ? LIMIT 10", (q,))
-    teams = [dict(row) for row in cursor.fetchall()]
-    
-    # Matches
-    cursor.execute("""
-        SELECT m.id, m.match_date, m.ground, m.match_format, m.status, m.result_margin,
-               t1.name AS team1_name, t2.name AS team2_name,
-               t1.logo_url AS team1_logo, t2.logo_url AS team2_logo
-        FROM matches m
-        JOIN teams t1 ON m.team1_id = t1.id
-        JOIN teams t2 ON m.team2_id = t2.id
-        WHERE t1.name LIKE ? OR t2.name LIKE ? OR m.ground LIKE ? 
-        ORDER BY m.id DESC LIMIT 10
-    """, (q, q, q))
-    matches = [dict(row) for row in cursor.fetchall()]
-    
-    # Tournaments
-    cursor.execute("SELECT id, name FROM tournaments WHERE name LIKE ? LIMIT 10", (q,))
-    tournaments = [dict(row) for row in cursor.fetchall()]
-    
-    conn.close()
-    return {
-        "players": players,
-        "teams": teams,
-        "matches": matches,
-        "tournaments": tournaments
-    }
+    try:
+        cursor = conn.cursor()
+        q = f"%{query}%"
+
+        # Players
+        cursor.execute("SELECT id, name, batting_style, bowling_style, avatar_url FROM players WHERE name LIKE ? LIMIT 10", (q,))
+        players = [dict(row) for row in cursor.fetchall()]
+
+        # Teams
+        cursor.execute("SELECT id, name, logo_url FROM teams WHERE name LIKE ? LIMIT 10", (q,))
+        teams = [dict(row) for row in cursor.fetchall()]
+
+        # Matches
+        cursor.execute("""
+            SELECT m.id, m.match_date, m.ground, m.match_format, m.status, m.result_margin,
+                   t1.name AS team1_name, t2.name AS team2_name,
+                   t1.logo_url AS team1_logo, t2.logo_url AS team2_logo
+            FROM matches m
+            JOIN teams t1 ON m.team1_id = t1.id
+            JOIN teams t2 ON m.team2_id = t2.id
+            WHERE t1.name LIKE ? OR t2.name LIKE ? OR m.ground LIKE ?
+            ORDER BY m.id DESC LIMIT 10
+        """, (q, q, q))
+        matches = [dict(row) for row in cursor.fetchall()]
+
+        # Tournaments
+        cursor.execute("SELECT id, name FROM tournaments WHERE name LIKE ? LIMIT 10", (q,))
+        tournaments = [dict(row) for row in cursor.fetchall()]
+
+        return {
+            "players": players,
+            "teams": teams,
+            "matches": matches,
+            "tournaments": tournaments
+        }
+    finally:
+        conn.close()
 
 def _map_match_team_scores(m):
     """
@@ -1113,26 +1121,28 @@ def _map_match_team_scores(m):
 
 def get_recent_matches(limit=5):
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT m.id, m.match_date, m.match_time, m.ground, m.match_format, m.status, m.result_margin,
-               m.team1_id, m.team2_id,
-               t1.name AS team1_name, t2.name AS team2_name,
-               t1.logo_url AS team1_logo, t2.logo_url AS team2_logo,
-               i1.batting_team_id AS i1_batting_team_id,
-               i1.total_runs AS i1_runs, i1.total_wickets AS i1_wkts, i1.balls_bowled AS i1_balls,
-               i2.batting_team_id AS i2_batting_team_id,
-               i2.total_runs AS i2_runs, i2.total_wickets AS i2_wkts, i2.balls_bowled AS i2_balls
-        FROM matches m
-        JOIN teams t1 ON m.team1_id = t1.id
-        JOIN teams t2 ON m.team2_id = t2.id
-        LEFT JOIN innings i1 ON m.id = i1.match_id AND i1.innings_number = 1
-        LEFT JOIN innings i2 ON m.id = i2.match_id AND i2.innings_number = 2
-        ORDER BY m.id DESC LIMIT ?
-    """, (limit,))
-    rows = cursor.fetchall()
-    conn.close()
-    return [_map_match_team_scores(dict(row)) for row in rows]
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT m.id, m.match_date, m.match_time, m.ground, m.match_format, m.status, m.result_margin,
+                   m.team1_id, m.team2_id,
+                   t1.name AS team1_name, t2.name AS team2_name,
+                   t1.logo_url AS team1_logo, t2.logo_url AS team2_logo,
+                   i1.batting_team_id AS i1_batting_team_id,
+                   i1.total_runs AS i1_runs, i1.total_wickets AS i1_wkts, i1.balls_bowled AS i1_balls,
+                   i2.batting_team_id AS i2_batting_team_id,
+                   i2.total_runs AS i2_runs, i2.total_wickets AS i2_wkts, i2.balls_bowled AS i2_balls
+            FROM matches m
+            JOIN teams t1 ON m.team1_id = t1.id
+            JOIN teams t2 ON m.team2_id = t2.id
+            LEFT JOIN innings i1 ON m.id = i1.match_id AND i1.innings_number = 1
+            LEFT JOIN innings i2 ON m.id = i2.match_id AND i2.innings_number = 2
+            ORDER BY m.id DESC LIMIT ?
+        """, (limit,))
+        rows = cursor.fetchall()
+        return [_map_match_team_scores(dict(row)) for row in rows]
+    finally:
+        conn.close()
 
 def get_live_matches():
     try:
@@ -1147,26 +1157,28 @@ def get_live_matches():
             pass
 
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT m.id, m.ground, m.match_format, m.status, m.overs_limit,
-               m.team1_id, m.team2_id,
-               t1.name AS team1_name, t2.name AS team2_name,
-               t1.logo_url AS team1_logo, t2.logo_url AS team2_logo,
-               i1.id AS i1_id, i1.batting_team_id AS i1_batting_team_id, i1.total_runs AS i1_runs, i1.total_wickets AS i1_wkts, i1.balls_bowled AS i1_balls,
-               i2.id AS i2_id, i2.batting_team_id AS i2_batting_team_id, i2.total_runs AS i2_runs, i2.total_wickets AS i2_wkts, i2.balls_bowled AS i2_balls,
-               m.current_innings_id
-        FROM matches m
-        JOIN teams t1 ON m.team1_id = t1.id
-        JOIN teams t2 ON m.team2_id = t2.id
-        LEFT JOIN innings i1 ON m.id = i1.match_id AND i1.innings_number = 1
-        LEFT JOIN innings i2 ON m.id = i2.match_id AND i2.innings_number = 2
-        WHERE m.status IN ('live', 'toss_done')
-        ORDER BY m.id DESC
-    """, ())
-    rows = cursor.fetchall()
-    conn.close()
-    return [_map_match_team_scores(dict(row)) for row in rows]
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT m.id, m.ground, m.match_format, m.status, m.overs_limit,
+                   m.team1_id, m.team2_id,
+                   t1.name AS team1_name, t2.name AS team2_name,
+                   t1.logo_url AS team1_logo, t2.logo_url AS team2_logo,
+                   i1.id AS i1_id, i1.batting_team_id AS i1_batting_team_id, i1.total_runs AS i1_runs, i1.total_wickets AS i1_wkts, i1.balls_bowled AS i1_balls,
+                   i2.id AS i2_id, i2.batting_team_id AS i2_batting_team_id, i2.total_runs AS i2_runs, i2.total_wickets AS i2_wkts, i2.balls_bowled AS i2_balls,
+                   m.current_innings_id
+            FROM matches m
+            JOIN teams t1 ON m.team1_id = t1.id
+            JOIN teams t2 ON m.team2_id = t2.id
+            LEFT JOIN innings i1 ON m.id = i1.match_id AND i1.innings_number = 1
+            LEFT JOIN innings i2 ON m.id = i2.match_id AND i2.innings_number = 2
+            WHERE m.status IN ('live', 'toss_done')
+            ORDER BY m.id DESC
+        """, ())
+        rows = cursor.fetchall()
+        return [_map_match_team_scores(dict(row)) for row in rows]
+    finally:
+        conn.close()
 
 
 # --- DYNAMIC PLAYER PROFILE STATISTICS ---
@@ -1176,289 +1188,289 @@ def get_player_profile(player_id):
     Returns player info and calculates dynamic career stats and match performances.
     """
     conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # 1. Info
-    cursor.execute("SELECT * FROM players WHERE id = ?", (player_id,))
-    player_row = cursor.fetchone()
-    if not player_row:
-        conn.close()
-        return None
-    player_info = dict(player_row)
-    
-    # 2. Batting career stats
-    cursor.execute("SELECT COUNT(DISTINCT match_id) AS matches_played FROM match_players WHERE player_id = ?", (player_id,))
-    matches_played = cursor.fetchone()[0] or 0
-    
-    cursor.execute("""
-        SELECT 
-            SUM(runs_batter) AS total_runs,
-            COUNT(CASE WHEN extra_type IS NULL OR extra_type != 'wide' THEN 1 END) AS balls_faced,
-            SUM(CASE WHEN runs_batter = 4 THEN 1 ELSE 0 END) AS fours,
-            SUM(CASE WHEN runs_batter = 6 THEN 1 ELSE 0 END) AS sixes
-        FROM deliveries
-        WHERE striker_id = ?
-    """, (player_id,))
-    row = cursor.fetchone()
-    bat_row = dict(row) if row else {"total_runs": 0, "balls_faced": 0, "fours": 0, "sixes": 0}
-    bat_row['matches_played'] = matches_played
-    
-    # Number of innings actually batted (faced at least 1 ball or was in crease)
-    cursor.execute("""
-        SELECT COUNT(DISTINCT innings_id) 
-        FROM deliveries 
-        WHERE striker_id = ? OR non_striker_id = ?
-    """, (player_id, player_id))
-    bat_innings = cursor.fetchone()[0]
-    
-    # Dismissals count (Innings - Not Outs)
-    cursor.execute("""
-        SELECT COUNT(*) 
-        FROM deliveries 
-        WHERE is_wicket = 1
-          AND (player_dismissed_id = ? OR (player_dismissed_id IS NULL AND striker_id = ?))
-          AND (wicket_type IS NULL OR wicket_type != 'retired_hurt')
-    """, (player_id, player_id))
-    dismissals = cursor.fetchone()[0]
-    
-    not_outs = max(0, bat_innings - dismissals)
-    
-    # Highest score in an innings
-    cursor.execute("""
-        SELECT innings_id, SUM(runs_batter) AS innings_runs
-        FROM deliveries
-        WHERE striker_id = ?
-        GROUP BY innings_id
-        ORDER BY innings_runs DESC LIMIT 1
-    """, (player_id,))
-    high_row = cursor.fetchone()
-    high_score = high_row['innings_runs'] if high_row else 0
-    # check if not out in that high score innings
-    if high_row:
+    try:
+        cursor = conn.cursor()
+
+        # 1. Info
+        cursor.execute("SELECT * FROM players WHERE id = ?", (player_id,))
+        player_row = cursor.fetchone()
+        if not player_row:
+            return None
+        player_info = dict(player_row)
+
+        # 2. Batting career stats
+        cursor.execute("SELECT COUNT(DISTINCT match_id) AS matches_played FROM match_players WHERE player_id = ?", (player_id,))
+        matches_played = cursor.fetchone()[0] or 0
+
         cursor.execute("""
-            SELECT COUNT(*) FROM deliveries
-            WHERE innings_id = ?
-              AND is_wicket = 1
+            SELECT
+                SUM(runs_batter) AS total_runs,
+                COUNT(CASE WHEN extra_type IS NULL OR extra_type != 'wide' THEN 1 END) AS balls_faced,
+                SUM(CASE WHEN runs_batter = 4 THEN 1 ELSE 0 END) AS fours,
+                SUM(CASE WHEN runs_batter = 6 THEN 1 ELSE 0 END) AS sixes
+            FROM deliveries
+            WHERE striker_id = ?
+        """, (player_id,))
+        row = cursor.fetchone()
+        bat_row = dict(row) if row else {"total_runs": 0, "balls_faced": 0, "fours": 0, "sixes": 0}
+        bat_row['matches_played'] = matches_played
+
+        # Number of innings actually batted (faced at least 1 ball or was in crease)
+        cursor.execute("""
+            SELECT COUNT(DISTINCT innings_id)
+            FROM deliveries
+            WHERE striker_id = ? OR non_striker_id = ?
+        """, (player_id, player_id))
+        bat_innings = cursor.fetchone()[0]
+
+        # Dismissals count (Innings - Not Outs)
+        cursor.execute("""
+            SELECT COUNT(*)
+            FROM deliveries
+            WHERE is_wicket = 1
               AND (player_dismissed_id = ? OR (player_dismissed_id IS NULL AND striker_id = ?))
               AND (wicket_type IS NULL OR wicket_type != 'retired_hurt')
-        """, (high_row['innings_id'], player_id, player_id))
-        was_out = cursor.fetchone()[0] > 0
-        high_score_str = f"{high_score}" if was_out else f"{high_score}*"
-    else:
-        high_score_str = "0"
-        
-    # Count of 30s, 50s, 100s
-    cursor.execute("""
-        SELECT innings_runs FROM (
-            SELECT SUM(runs_batter) AS innings_runs
-            FROM deliveries
-            WHERE striker_id = ?
-            GROUP BY innings_id
-        ) WHERE innings_runs >= 100
-    """, (player_id,))
-    hundreds = len(cursor.fetchall())
-    
-    cursor.execute("""
-        SELECT innings_runs FROM (
-            SELECT SUM(runs_batter) AS innings_runs
-            FROM deliveries
-            WHERE striker_id = ?
-            GROUP BY innings_id
-        ) WHERE innings_runs >= 50 AND innings_runs < 100
-    """, (player_id,))
-    fifties = len(cursor.fetchall())
-    
-    cursor.execute("""
-        SELECT innings_runs FROM (
-            SELECT SUM(runs_batter) AS innings_runs
-            FROM deliveries
-            WHERE striker_id = ?
-            GROUP BY innings_id
-        ) WHERE innings_runs >= 30 AND innings_runs < 50
-    """, (player_id,))
-    thirties = len(cursor.fetchall())
-    
-    cursor.execute("""
-        SELECT innings_runs FROM (
-            SELECT SUM(runs_batter) AS innings_runs
-            FROM deliveries
-            WHERE striker_id = ?
-            GROUP BY innings_id
-        ) WHERE innings_runs = 0
-    """, (player_id,))
-    # Ducks count (out for 0)
-    cursor.execute("""
-        SELECT COUNT(DISTINCT d.innings_id)
-        FROM deliveries d
-        WHERE d.is_wicket = 1
-          AND (d.player_dismissed_id = ? OR (d.player_dismissed_id IS NULL AND d.striker_id = ?))
-          AND (d.wicket_type IS NULL OR d.wicket_type != 'retired_hurt')
-          AND (SELECT COALESCE(SUM(runs_batter), 0) FROM deliveries WHERE striker_id = ? AND innings_id = d.innings_id) = 0
-    """, (player_id, player_id, player_id))
-    ducks = cursor.fetchone()[0]
+        """, (player_id, player_id))
+        dismissals = cursor.fetchone()[0]
 
-    # Assemble Batting Stats
-    total_runs = bat_row['total_runs'] or 0
-    balls_faced = bat_row['balls_faced'] or 0
-    bat_average = round(total_runs / dismissals, 2) if dismissals > 0 else "-"
-    bat_sr = round((total_runs * 100) / balls_faced, 2) if balls_faced > 0 else 0.0
-    
-    batting_stats = {
-        "matches": bat_row['matches_played'] or 0,
-        "innings": bat_innings,
-        "runs": total_runs,
-        "balls": balls_faced,
-        "high_score": high_score_str,
-        "average": bat_average,
-        "strike_rate": bat_sr,
-        "fours": bat_row['fours'] or 0,
-        "sixes": bat_row['sixes'] or 0,
-        "thirties": thirties,
-        "fifties": fifties,
-        "hundreds": hundreds,
-        "ducks": ducks,
-        "not_outs": not_outs
-    }
-    
-    # 3. Bowling career stats
-    # Overs and runs conceded
-    # Under MCC bowler is charged with runs_batter + Wides + No Balls
-    cursor.execute("""
-        SELECT 
-            COUNT(CASE WHEN is_legal = 1 THEN 1 END) AS legal_balls,
-            SUM(CASE WHEN extra_type = 'wide' THEN 1 + runs_extras
-                     WHEN extra_type = 'noball' THEN 1 + runs_batter
-                     ELSE runs_batter END) AS runs_conceded,
-            SUM(CASE WHEN is_wicket = 1 AND is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS wickets
-        FROM deliveries
-        WHERE bowler_id = ?
-    """, (player_id,))
-    bowl_row = cursor.fetchone()
-    
-    # Bowling Innings count
-    cursor.execute("SELECT COUNT(DISTINCT innings_id) FROM deliveries WHERE bowler_id = ?", (player_id,))
-    bowl_innings = cursor.fetchone()[0]
-    
-    # Maidens count:
-    # Need to load all completed bowler overs and count where over total bowler runs = 0 and no illegal deliveries
-    # In sqlite, we can compute it by grouping by (innings_id, over_number)
-    cursor.execute("""
-        SELECT innings_id, over_number,
-               COUNT(CASE WHEN is_legal = 1 THEN 1 END) AS legal_balls,
-               SUM(CASE WHEN extra_type = 'wide' THEN 1 + runs_extras
-                        WHEN extra_type = 'noball' THEN 1 + runs_batter
-                        ELSE runs_batter END) AS bowler_runs
-        FROM deliveries
-        WHERE bowler_id = ?
-        GROUP BY innings_id, over_number
-        HAVING COUNT(CASE WHEN is_legal = 1 THEN 1 END) = 6
-           AND COALESCE(SUM(CASE WHEN extra_type = 'wide' THEN 1 + runs_extras
-                                 WHEN extra_type = 'noball' THEN 1 + runs_batter
-                                 ELSE runs_batter END), 0) = 0
-           AND COUNT(CASE WHEN is_legal = 0 THEN 1 END) = 0
-    """, (player_id,))
-    maidens = len(cursor.fetchall())
-    
-    # Best Bowling Figures
-    cursor.execute("""
-        SELECT innings_id, 
-               SUM(CASE WHEN is_wicket = 1 AND is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS wickets_inn,
-               SUM(CASE WHEN extra_type = 'wide' THEN 1 + runs_extras
-                        WHEN extra_type = 'noball' THEN 1 + runs_batter
-                        ELSE runs_batter END) AS runs_inn
-        FROM deliveries
-        WHERE bowler_id = ?
-        GROUP BY innings_id
-        ORDER BY wickets_inn DESC, runs_inn ASC LIMIT 1
-    """, (player_id,))
-    best_row = cursor.fetchone()
-    best_bowling = f"{best_row['wickets_inn']}/{best_row['runs_inn']}" if best_row else "-"
-    
-    # 3-wicket and 5-wicket hauls
-    cursor.execute("""
-        SELECT wickets_inn FROM (
-            SELECT SUM(CASE WHEN is_wicket = 1 AND is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS wickets_inn
+        not_outs = max(0, bat_innings - dismissals)
+
+        # Highest score in an innings
+        cursor.execute("""
+            SELECT innings_id, SUM(runs_batter) AS innings_runs
+            FROM deliveries
+            WHERE striker_id = ?
+            GROUP BY innings_id
+            ORDER BY innings_runs DESC LIMIT 1
+        """, (player_id,))
+        high_row = cursor.fetchone()
+        high_score = high_row['innings_runs'] if high_row else 0
+        # check if not out in that high score innings
+        if high_row:
+            cursor.execute("""
+                SELECT COUNT(*) FROM deliveries
+                WHERE innings_id = ?
+                  AND is_wicket = 1
+                  AND (player_dismissed_id = ? OR (player_dismissed_id IS NULL AND striker_id = ?))
+                  AND (wicket_type IS NULL OR wicket_type != 'retired_hurt')
+            """, (high_row['innings_id'], player_id, player_id))
+            was_out = cursor.fetchone()[0] > 0
+            high_score_str = f"{high_score}" if was_out else f"{high_score}*"
+        else:
+            high_score_str = "0"
+
+        # Count of 30s, 50s, 100s
+        cursor.execute("""
+            SELECT innings_runs FROM (
+                SELECT SUM(runs_batter) AS innings_runs
+                FROM deliveries
+                WHERE striker_id = ?
+                GROUP BY innings_id
+            ) AS bat_hundreds WHERE innings_runs >= 100
+        """, (player_id,))
+        hundreds = len(cursor.fetchall())
+
+        cursor.execute("""
+            SELECT innings_runs FROM (
+                SELECT SUM(runs_batter) AS innings_runs
+                FROM deliveries
+                WHERE striker_id = ?
+                GROUP BY innings_id
+            ) AS bat_fifties WHERE innings_runs >= 50 AND innings_runs < 100
+        """, (player_id,))
+        fifties = len(cursor.fetchall())
+
+        cursor.execute("""
+            SELECT innings_runs FROM (
+                SELECT SUM(runs_batter) AS innings_runs
+                FROM deliveries
+                WHERE striker_id = ?
+                GROUP BY innings_id
+            ) AS bat_thirties WHERE innings_runs >= 30 AND innings_runs < 50
+        """, (player_id,))
+        thirties = len(cursor.fetchall())
+
+        cursor.execute("""
+            SELECT innings_runs FROM (
+                SELECT SUM(runs_batter) AS innings_runs
+                FROM deliveries
+                WHERE striker_id = ?
+                GROUP BY innings_id
+            ) AS bat_zeros WHERE innings_runs = 0
+        """, (player_id,))
+        # Ducks count (out for 0)
+        cursor.execute("""
+            SELECT COUNT(DISTINCT d.innings_id)
+            FROM deliveries d
+            WHERE d.is_wicket = 1
+              AND (d.player_dismissed_id = ? OR (d.player_dismissed_id IS NULL AND d.striker_id = ?))
+              AND (d.wicket_type IS NULL OR d.wicket_type != 'retired_hurt')
+              AND (SELECT COALESCE(SUM(runs_batter), 0) FROM deliveries WHERE striker_id = ? AND innings_id = d.innings_id) = 0
+        """, (player_id, player_id, player_id))
+        ducks = cursor.fetchone()[0]
+
+        # Assemble Batting Stats
+        total_runs = bat_row['total_runs'] or 0
+        balls_faced = bat_row['balls_faced'] or 0
+        bat_average = round(total_runs / dismissals, 2) if dismissals > 0 else "-"
+        bat_sr = round((total_runs * 100) / balls_faced, 2) if balls_faced > 0 else 0.0
+
+        batting_stats = {
+            "matches": bat_row['matches_played'] or 0,
+            "innings": bat_innings,
+            "runs": total_runs,
+            "balls": balls_faced,
+            "high_score": high_score_str,
+            "average": bat_average,
+            "strike_rate": bat_sr,
+            "fours": bat_row['fours'] or 0,
+            "sixes": bat_row['sixes'] or 0,
+            "thirties": thirties,
+            "fifties": fifties,
+            "hundreds": hundreds,
+            "ducks": ducks,
+            "not_outs": not_outs
+        }
+
+        # 3. Bowling career stats
+        # Overs and runs conceded
+        # Under MCC bowler is charged with runs_batter + Wides + No Balls
+        cursor.execute("""
+            SELECT
+                COUNT(CASE WHEN is_legal = 1 THEN 1 END) AS legal_balls,
+                SUM(CASE WHEN extra_type = 'wide' THEN 1 + runs_extras
+                         WHEN extra_type = 'noball' THEN 1 + runs_batter
+                         ELSE runs_batter END) AS runs_conceded,
+                SUM(CASE WHEN is_wicket = 1 AND is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS wickets
+            FROM deliveries
+            WHERE bowler_id = ?
+        """, (player_id,))
+        bowl_row = cursor.fetchone()
+
+        # Bowling Innings count
+        cursor.execute("SELECT COUNT(DISTINCT innings_id) FROM deliveries WHERE bowler_id = ?", (player_id,))
+        bowl_innings = cursor.fetchone()[0]
+
+        # Maidens count:
+        # Need to load all completed bowler overs and count where over total bowler runs = 0 and no illegal deliveries
+        # In sqlite, we can compute it by grouping by (innings_id, over_number)
+        cursor.execute("""
+            SELECT innings_id, over_number,
+                   COUNT(CASE WHEN is_legal = 1 THEN 1 END) AS legal_balls,
+                   SUM(CASE WHEN extra_type = 'wide' THEN 1 + runs_extras
+                            WHEN extra_type = 'noball' THEN 1 + runs_batter
+                            ELSE runs_batter END) AS bowler_runs
+            FROM deliveries
+            WHERE bowler_id = ?
+            GROUP BY innings_id, over_number
+            HAVING COUNT(CASE WHEN is_legal = 1 THEN 1 END) = 6
+               AND COALESCE(SUM(CASE WHEN extra_type = 'wide' THEN 1 + runs_extras
+                                     WHEN extra_type = 'noball' THEN 1 + runs_batter
+                                     ELSE runs_batter END), 0) = 0
+               AND COUNT(CASE WHEN is_legal = 0 THEN 1 END) = 0
+        """, (player_id,))
+        maidens = len(cursor.fetchall())
+
+        # Best Bowling Figures
+        cursor.execute("""
+            SELECT innings_id,
+                   SUM(CASE WHEN is_wicket = 1 AND is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS wickets_inn,
+                   SUM(CASE WHEN extra_type = 'wide' THEN 1 + runs_extras
+                            WHEN extra_type = 'noball' THEN 1 + runs_batter
+                            ELSE runs_batter END) AS runs_inn
             FROM deliveries
             WHERE bowler_id = ?
             GROUP BY innings_id
-        ) WHERE wickets_inn >= 5
-    """, (player_id,))
-    five_wkt = len(cursor.fetchall())
-    
-    cursor.execute("""
-        SELECT wickets_inn FROM (
-            SELECT SUM(CASE WHEN is_wicket = 1 AND is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS wickets_inn
-            FROM deliveries
-            WHERE bowler_id = ?
-            GROUP BY innings_id
-        ) WHERE wickets_inn >= 3 AND wickets_inn < 5
-    """, (player_id,))
-    three_wkt = len(cursor.fetchall())
-    
-    legal_balls = bowl_row['legal_balls'] or 0
-    runs_conceded = bowl_row['runs_conceded'] or 0
-    wickets = bowl_row['wickets'] or 0
-    
-    bowl_average = round(runs_conceded / wickets, 2) if wickets > 0 else "-"
-    bowl_econ = round((runs_conceded * 6) / legal_balls, 2) if legal_balls > 0 else 0.0
-    bowl_overs = f"{legal_balls // 6}.{legal_balls % 6}"
-    
-    bowling_stats = {
-        "innings": bowl_innings,
-        "overs": bowl_overs,
-        "balls": legal_balls,
-        "runs_conceded": runs_conceded,
-        "wickets": wickets,
-        "average": bowl_average,
-        "economy": bowl_econ,
-        "maidens": maidens,
-        "best_bowling": best_bowling,
-        "three_wickets": three_wkt,
-        "five_wickets": five_wkt
-    }
-    
-    # 4. Fielding stats
-    cursor.execute("SELECT COUNT(*) FROM deliveries WHERE fielder_id = ? AND wicket_type = 'caught'", (player_id,))
-    catches = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM deliveries WHERE fielder_id = ? AND wicket_type = 'stumped'", (player_id,))
-    stumpings = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM deliveries WHERE fielder_id = ? AND wicket_type = 'run_out'", (player_id,))
-    run_outs = cursor.fetchone()[0]
-    
-    fielding_stats = {
-        "catches": catches,
-        "stumpings": stumpings,
-        "run_outs": run_outs
-    }
-    
-    # 5. Recent Match Performances (Last 5 batting/bowling scores)
-    cursor.execute("""
-        SELECT m.id, m.match_date, t1.name AS team1, t2.name AS team2,
-               (SELECT SUM(d.runs_batter) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.striker_id = ? AND i.match_id = m.id) AS batter_runs,
-               (SELECT COUNT(CASE WHEN d.extra_type IS NULL OR d.extra_type != 'wide' THEN 1 END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.striker_id = ? AND i.match_id = m.id) AS batter_balls,
-               (SELECT COUNT(*) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.is_wicket = 1 AND (d.player_dismissed_id = ? OR (d.player_dismissed_id IS NULL AND d.striker_id = ?)) AND (d.wicket_type IS NULL OR d.wicket_type != 'retired_hurt') AND i.match_id = m.id) AS was_dismissed,
-               (SELECT SUM(CASE WHEN d.is_wicket = 1 AND d.is_bowler_wicket = 1 THEN 1 ELSE 0 END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.bowler_id = ? AND i.match_id = m.id) AS bowler_wkts,
-               (SELECT SUM(CASE WHEN d.extra_type = 'wide' THEN 1 + d.runs_extras WHEN d.extra_type = 'noball' THEN 1 + d.runs_batter ELSE d.runs_batter END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.bowler_id = ? AND i.match_id = m.id) AS bowler_runs
-        FROM match_players mp
-        JOIN matches m ON mp.match_id = m.id
-        JOIN teams t1 ON m.team1_id = t1.id
-        JOIN teams t2 ON m.team2_id = t2.id
-        WHERE mp.player_id = ?
-        GROUP BY m.id, m.match_date, t1.name, t2.name
-        ORDER BY m.id DESC LIMIT 5
-    """, (player_id, player_id, player_id, player_id, player_id, player_id, player_id))
-    recent_performances = [dict(row) for row in cursor.fetchall()]
-    
-    # Get Teams player is part of
-    cursor.execute("""
-        SELECT t.id, t.name, t.logo_url
-        FROM team_players tp
-        JOIN teams t ON tp.team_id = t.id
-        WHERE tp.player_id = ?
-    """, (player_id,))
-    teams_list = [dict(row) for row in cursor.fetchall()]
+            ORDER BY wickets_inn DESC, runs_inn ASC LIMIT 1
+        """, (player_id,))
+        best_row = cursor.fetchone()
+        best_bowling = f"{best_row['wickets_inn']}/{best_row['runs_inn']}" if best_row else "-"
 
-    conn.close()
+        # 3-wicket and 5-wicket hauls
+        cursor.execute("""
+            SELECT wickets_inn FROM (
+                SELECT SUM(CASE WHEN is_wicket = 1 AND is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS wickets_inn
+                FROM deliveries
+                WHERE bowler_id = ?
+                GROUP BY innings_id
+            ) AS bowl_five_wkts WHERE wickets_inn >= 5
+        """, (player_id,))
+        five_wkt = len(cursor.fetchall())
+
+        cursor.execute("""
+            SELECT wickets_inn FROM (
+                SELECT SUM(CASE WHEN is_wicket = 1 AND is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS wickets_inn
+                FROM deliveries
+                WHERE bowler_id = ?
+                GROUP BY innings_id
+            ) AS bowl_three_wkts WHERE wickets_inn >= 3 AND wickets_inn < 5
+        """, (player_id,))
+        three_wkt = len(cursor.fetchall())
+
+        legal_balls = bowl_row['legal_balls'] or 0
+        runs_conceded = bowl_row['runs_conceded'] or 0
+        wickets = bowl_row['wickets'] or 0
+
+        bowl_average = round(runs_conceded / wickets, 2) if wickets > 0 else "-"
+        bowl_econ = round((runs_conceded * 6) / legal_balls, 2) if legal_balls > 0 else 0.0
+        bowl_overs = f"{legal_balls // 6}.{legal_balls % 6}"
+
+        bowling_stats = {
+            "innings": bowl_innings,
+            "overs": bowl_overs,
+            "balls": legal_balls,
+            "runs_conceded": runs_conceded,
+            "wickets": wickets,
+            "average": bowl_average,
+            "economy": bowl_econ,
+            "maidens": maidens,
+            "best_bowling": best_bowling,
+            "three_wickets": three_wkt,
+            "five_wickets": five_wkt
+        }
+
+        # 4. Fielding stats
+        cursor.execute("SELECT COUNT(*) FROM deliveries WHERE fielder_id = ? AND wicket_type = 'caught'", (player_id,))
+        catches = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM deliveries WHERE fielder_id = ? AND wicket_type = 'stumped'", (player_id,))
+        stumpings = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM deliveries WHERE fielder_id = ? AND wicket_type = 'run_out'", (player_id,))
+        run_outs = cursor.fetchone()[0]
+
+        fielding_stats = {
+            "catches": catches,
+            "stumpings": stumpings,
+            "run_outs": run_outs
+        }
+
+        # 5. Recent Match Performances (Last 5 batting/bowling scores)
+        cursor.execute("""
+            SELECT m.id, m.match_date, t1.name AS team1, t2.name AS team2,
+                   (SELECT SUM(d.runs_batter) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.striker_id = ? AND i.match_id = m.id) AS batter_runs,
+                   (SELECT COUNT(CASE WHEN d.extra_type IS NULL OR d.extra_type != 'wide' THEN 1 END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.striker_id = ? AND i.match_id = m.id) AS batter_balls,
+                   (SELECT COUNT(*) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.is_wicket = 1 AND (d.player_dismissed_id = ? OR (d.player_dismissed_id IS NULL AND d.striker_id = ?)) AND (d.wicket_type IS NULL OR d.wicket_type != 'retired_hurt') AND i.match_id = m.id) AS was_dismissed,
+                   (SELECT SUM(CASE WHEN d.is_wicket = 1 AND d.is_bowler_wicket = 1 THEN 1 ELSE 0 END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.bowler_id = ? AND i.match_id = m.id) AS bowler_wkts,
+                   (SELECT SUM(CASE WHEN d.extra_type = 'wide' THEN 1 + d.runs_extras WHEN d.extra_type = 'noball' THEN 1 + d.runs_batter ELSE d.runs_batter END) FROM deliveries d JOIN innings i ON d.innings_id = i.id WHERE d.bowler_id = ? AND i.match_id = m.id) AS bowler_runs
+            FROM match_players mp
+            JOIN matches m ON mp.match_id = m.id
+            JOIN teams t1 ON m.team1_id = t1.id
+            JOIN teams t2 ON m.team2_id = t2.id
+            WHERE mp.player_id = ?
+            GROUP BY m.id, m.match_date, t1.name, t2.name
+            ORDER BY m.id DESC LIMIT 5
+        """, (player_id, player_id, player_id, player_id, player_id, player_id, player_id))
+        recent_performances = [dict(row) for row in cursor.fetchall()]
+
+        # Get Teams player is part of
+        cursor.execute("""
+            SELECT t.id, t.name, t.logo_url
+            FROM team_players tp
+            JOIN teams t ON tp.team_id = t.id
+            WHERE tp.player_id = ?
+        """, (player_id,))
+        teams_list = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
 
     # 6. Career Rankings Summary
     try:
@@ -1488,62 +1500,62 @@ def get_player_profile(player_id):
 
 def get_team_profile(team_id):
     conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    cursor.execute("SELECT * FROM teams WHERE id = ?", (team_id,))
-    team_row = cursor.fetchone()
-    if not team_row:
+    try:
+        cursor = conn.cursor()
+
+        cursor.execute("SELECT * FROM teams WHERE id = ?", (team_id,))
+        team_row = cursor.fetchone()
+        if not team_row:
+            return None
+        team_info = dict(team_row)
+
+        # Get team players
+        cursor.execute("""
+            SELECT p.id, p.name, p.batting_style, p.bowling_style, p.avatar_url
+            FROM team_players tp
+            JOIN players p ON tp.player_id = p.id
+            WHERE tp.team_id = ?
+        """, (team_id,))
+        players = [dict(row) for row in cursor.fetchall()]
+
+        # Calculate Wins, Losses, Ties dynamically
+        cursor.execute("""
+            SELECT
+                COUNT(*) AS played,
+                SUM(CASE WHEN winner_id = ? THEN 1 ELSE 0 END) AS wins,
+                SUM(CASE WHEN winner_id != ? AND winner_id IS NOT NULL AND status = 'completed' THEN 1 ELSE 0 END) AS losses,
+                SUM(CASE WHEN result_margin = 'match tied' THEN 1 ELSE 0 END) AS ties
+            FROM matches
+            WHERE (team1_id = ? OR team2_id = ?) AND status = 'completed'
+        """, (team_id, team_id, team_id, team_id))
+        stats_row = cursor.fetchone()
+
+        # Match History
+        cursor.execute("""
+            SELECT m.id, m.match_date, m.ground, m.match_format, m.status, m.result_margin, m.winner_id,
+                   t1.name AS team1_name, t2.name AS team2_name,
+                   t1.logo_url AS team1_logo, t2.logo_url AS team2_logo
+            FROM matches m
+            JOIN teams t1 ON m.team1_id = t1.id
+            JOIN teams t2 ON m.team2_id = t2.id
+            WHERE m.team1_id = ? OR m.team2_id = ?
+            ORDER BY m.id DESC LIMIT 10
+        """, (team_id, team_id))
+        matches = [dict(row) for row in cursor.fetchall()]
+
+        return {
+            "info": team_info,
+            "players": players,
+            "stats": {
+                "played": stats_row['played'] or 0,
+                "wins": stats_row['wins'] or 0,
+                "losses": stats_row['losses'] or 0,
+                "ties": stats_row['ties'] or 0
+            },
+            "matches": matches
+        }
+    finally:
         conn.close()
-        return None
-    team_info = dict(team_row)
-    
-    # Get team players
-    cursor.execute("""
-        SELECT p.id, p.name, p.batting_style, p.bowling_style, p.avatar_url
-        FROM team_players tp
-        JOIN players p ON tp.player_id = p.id
-        WHERE tp.team_id = ?
-    """, (team_id,))
-    players = [dict(row) for row in cursor.fetchall()]
-    
-    # Calculate Wins, Losses, Ties dynamically
-    cursor.execute("""
-        SELECT 
-            COUNT(*) AS played,
-            SUM(CASE WHEN winner_id = ? THEN 1 ELSE 0 END) AS wins,
-            SUM(CASE WHEN winner_id != ? AND winner_id IS NOT NULL AND status = 'completed' THEN 1 ELSE 0 END) AS losses,
-            SUM(CASE WHEN result_margin = 'match tied' THEN 1 ELSE 0 END) AS ties
-        FROM matches
-        WHERE (team1_id = ? OR team2_id = ?) AND status = 'completed'
-    """, (team_id, team_id, team_id, team_id))
-    stats_row = cursor.fetchone()
-    
-    # Match History
-    cursor.execute("""
-        SELECT m.id, m.match_date, m.ground, m.match_format, m.status, m.result_margin, m.winner_id,
-               t1.name AS team1_name, t2.name AS team2_name,
-               t1.logo_url AS team1_logo, t2.logo_url AS team2_logo
-        FROM matches m
-        JOIN teams t1 ON m.team1_id = t1.id
-        JOIN teams t2 ON m.team2_id = t2.id
-        WHERE m.team1_id = ? OR m.team2_id = ?
-        ORDER BY m.id DESC LIMIT 10
-    """, (team_id, team_id))
-    matches = [dict(row) for row in cursor.fetchall()]
-    
-    conn.close()
-    
-    return {
-        "info": team_info,
-        "players": players,
-        "stats": {
-            "played": stats_row['played'] or 0,
-            "wins": stats_row['wins'] or 0,
-            "losses": stats_row['losses'] or 0,
-            "ties": stats_row['ties'] or 0
-        },
-        "matches": matches
-    }
 
 
 # --- DYNAMIC TOURNAMENT POINT TABLE & LEADERBOARDS ---
@@ -1554,223 +1566,223 @@ def get_tournament_details(tournament_id):
     fixtures, and player leaderboards.
     """
     conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # 1. Info
-    cursor.execute("SELECT * FROM tournaments WHERE id = ?", (tournament_id,))
-    tourney_row = cursor.fetchone()
-    if not tourney_row:
-        conn.close()
-        return None
-    tourney_info = dict(tourney_row)
-    
-    # 2. Get teams in tournament
-    cursor.execute("""
-        SELECT t.id, t.name, t.logo_url
-        FROM tournament_teams tt
-        JOIN teams t ON tt.team_id = t.id
-        WHERE tt.tournament_id = ?
-    """, (tournament_id,))
-    teams = [dict(row) for row in cursor.fetchall()]
-    
-    # 3. Retrieve all matches for this tournament to calculate points & NRR
-    cursor.execute("""
-        SELECT m.id, m.team1_id, m.team2_id, m.status, m.winner_id, m.result_margin, m.overs_limit,
-               i1.batting_team_id AS i1_batting_team_id,
-               i1.total_runs AS i1_runs, i1.total_wickets AS i1_wkts, i1.balls_bowled AS i1_balls,
-               i2.batting_team_id AS i2_batting_team_id,
-               i2.total_runs AS i2_runs, i2.total_wickets AS i2_wkts, i2.balls_bowled AS i2_balls
-        FROM matches m
-        LEFT JOIN innings i1 ON m.id = i1.match_id AND i1.innings_number = 1
-        LEFT JOIN innings i2 ON m.id = i2.match_id AND i2.innings_number = 2
-        WHERE m.tournament_id = ?
-    """, (tournament_id,))
-    matches_list = cursor.fetchall()
-    
-    # Initialize points table structure for each team
-    # team_id -> dict
-    table = {}
-    for team in teams:
-        table[team['id']] = {
-            "team_id": team['id'],
-            "name": team['name'],
-            "logo_url": team['logo_url'],
-            "played": 0,
-            "won": 0,
-            "lost": 0,
-            "tied": 0,
-            "nr": 0,
-            "points": 0,
-            "total_runs_scored": 0,
-            "total_overs_faced": 0.0,
-            "total_runs_conceded": 0,
-            "total_overs_bowled": 0.0,
-            "nrr": 0.0
+    try:
+        cursor = conn.cursor()
+
+        # 1. Info
+        cursor.execute("SELECT * FROM tournaments WHERE id = ?", (tournament_id,))
+        tourney_row = cursor.fetchone()
+        if not tourney_row:
+            return None
+        tourney_info = dict(tourney_row)
+
+        # 2. Get teams in tournament
+        cursor.execute("""
+            SELECT t.id, t.name, t.logo_url
+            FROM tournament_teams tt
+            JOIN teams t ON tt.team_id = t.id
+            WHERE tt.tournament_id = ?
+        """, (tournament_id,))
+        teams = [dict(row) for row in cursor.fetchall()]
+
+        # 3. Retrieve all matches for this tournament to calculate points & NRR
+        cursor.execute("""
+            SELECT m.id, m.team1_id, m.team2_id, m.status, m.winner_id, m.result_margin, m.overs_limit,
+                   i1.batting_team_id AS i1_batting_team_id,
+                   i1.total_runs AS i1_runs, i1.total_wickets AS i1_wkts, i1.balls_bowled AS i1_balls,
+                   i2.batting_team_id AS i2_batting_team_id,
+                   i2.total_runs AS i2_runs, i2.total_wickets AS i2_wkts, i2.balls_bowled AS i2_balls
+            FROM matches m
+            LEFT JOIN innings i1 ON m.id = i1.match_id AND i1.innings_number = 1
+            LEFT JOIN innings i2 ON m.id = i2.match_id AND i2.innings_number = 2
+            WHERE m.tournament_id = ?
+        """, (tournament_id,))
+        matches_list = cursor.fetchall()
+
+        # Initialize points table structure for each team
+        # team_id -> dict
+        table = {}
+        for team in teams:
+            table[team['id']] = {
+                "team_id": team['id'],
+                "name": team['name'],
+                "logo_url": team['logo_url'],
+                "played": 0,
+                "won": 0,
+                "lost": 0,
+                "tied": 0,
+                "nr": 0,
+                "points": 0,
+                "total_runs_scored": 0,
+                "total_overs_faced": 0.0,
+                "total_runs_conceded": 0,
+                "total_overs_bowled": 0.0,
+                "nrr": 0.0
+            }
+
+        # Win / Tie Points Config
+        win_pts = tourney_info['win_points']
+        tie_pts = tourney_info['tie_points']
+        nr_pts = tourney_info['nr_points']
+
+        # Process each match to calculate NRR and Points
+        for m in matches_list:
+            t1, t2 = m['team1_id'], m['team2_id']
+            status = m['status']
+            winner = m['winner_id']
+            margin = m['result_margin']
+            overs_limit = m['overs_limit']
+
+            # We only count completed or abandoned/tied matches
+            if status not in ['completed', 'abandoned']:
+                continue
+
+            # Initialize rows if teams are in tourney
+            if t1 not in table or t2 not in table:
+                continue
+
+            table[t1]['played'] += 1
+            table[t2]['played'] += 1
+
+            # Points allocation
+            if status == 'abandoned' or margin == 'no result':
+                table[t1]['nr'] += 1
+                table[t2]['nr'] += 1
+                table[t1]['points'] += nr_pts
+                table[t2]['points'] += nr_pts
+                # No NRR impact for abandoned matches
+                continue
+
+            if margin == 'match tied':
+                table[t1]['tied'] += 1
+                table[t2]['tied'] += 1
+                table[t1]['points'] += tie_pts
+                table[t2]['points'] += tie_pts
+                # Tie typically has 0 NRR difference, but let's count actual runs scored/overs faced to be precise
+            elif winner == t1:
+                table[t1]['won'] += 1
+                table[t1]['points'] += win_pts
+                table[t2]['lost'] += 1
+            elif winner == t2:
+                table[t2]['won'] += 1
+                table[t2]['points'] += win_pts
+                table[t1]['lost'] += 1
+
+            # NRR Runs and Overs faced accumulation
+            # Innings 1 details
+            i1_runs = m['i1_runs'] or 0
+            i1_wkts = m['i1_wkts'] or 0
+            i1_balls = m['i1_balls'] or 0
+
+            # Innings 2 details
+            i2_runs = m['i2_runs'] or 0
+            i2_wkts = m['i2_wkts'] or 0
+            i2_balls = m['i2_balls'] or 0
+
+            # Resolve actual batting & bowling teams for Innings 1 and Innings 2
+            bat_team_1 = m['i1_batting_team_id'] if m['i1_batting_team_id'] is not None else t1
+            bowl_team_1 = t2 if bat_team_1 == t1 else t1
+
+            bat_team_2 = m['i2_batting_team_id'] if m['i2_batting_team_id'] is not None else bowl_team_1
+            bowl_team_2 = t1 if bat_team_2 == t2 else t2
+
+            # --- Innings 1 ---
+            if bat_team_1 in table and bowl_team_1 in table:
+                table[bat_team_1]['total_runs_scored'] += i1_runs
+                table[bowl_team_1]['total_runs_conceded'] += i1_runs
+
+                # ICC Rule: If team is bowled out, overs faced is set to maximum overs limit
+                cursor.execute("SELECT COUNT(*) FROM match_players WHERE match_id = ? AND team_id = ?", (m['id'], bat_team_1))
+                bat1_players_count = cursor.fetchone()[0] or 11
+                bat1_all_out_wkts = bat1_players_count - 1
+
+                if i1_wkts >= bat1_all_out_wkts:
+                    table[bat_team_1]['total_overs_faced'] += overs_limit
+                    table[bowl_team_1]['total_overs_bowled'] += overs_limit
+                else:
+                    overs_faced_val = (i1_balls // 6) + (i1_balls % 6) / 6.0
+                    table[bat_team_1]['total_overs_faced'] += overs_faced_val
+                    table[bowl_team_1]['total_overs_bowled'] += overs_faced_val
+
+            # --- Innings 2 ---
+            if bat_team_2 in table and bowl_team_2 in table:
+                table[bat_team_2]['total_runs_scored'] += i2_runs
+                table[bowl_team_2]['total_runs_conceded'] += i2_runs
+
+                cursor.execute("SELECT COUNT(*) FROM match_players WHERE match_id = ? AND team_id = ?", (m['id'], bat_team_2))
+                bat2_players_count = cursor.fetchone()[0] or 11
+                bat2_all_out_wkts = bat2_players_count - 1
+
+                if i2_wkts >= bat2_all_out_wkts:
+                    table[bat_team_2]['total_overs_faced'] += overs_limit
+                    table[bowl_team_2]['total_overs_bowled'] += overs_limit
+                else:
+                    overs_faced_val = (i2_balls // 6) + (i2_balls % 6) / 6.0
+                    table[bat_team_2]['total_overs_faced'] += overs_faced_val
+                    table[bowl_team_2]['total_overs_bowled'] += overs_faced_val
+
+        # Finalize NRR calculations and sort table
+        points_table = []
+        for team_id, t_stats in table.items():
+            scored_rate = t_stats['total_runs_scored'] / t_stats['total_overs_faced'] if t_stats['total_overs_faced'] > 0 else 0.0
+            conceded_rate = t_stats['total_runs_conceded'] / t_stats['total_overs_bowled'] if t_stats['total_overs_bowled'] > 0 else 0.0
+            t_stats['nrr'] = round(scored_rate - conceded_rate, 3)
+            points_table.append(t_stats)
+
+        # Sort by Points (descending), then Net Run Rate (descending), then Wins
+        points_table.sort(key=lambda x: (x['points'], x['nrr'], x['won']), reverse=True)
+
+        # 4. Tournament Fixtures/Matches
+        cursor.execute("""
+            SELECT m.id, m.match_date, m.ground, m.match_format, m.status, m.result_margin,
+                   t1.name AS team1_name, t2.name AS team2_name,
+                   t1.logo_url AS team1_logo, t2.logo_url AS team2_logo
+            FROM matches m
+            JOIN teams t1 ON m.team1_id = t1.id
+            JOIN teams t2 ON m.team2_id = t2.id
+            WHERE m.tournament_id = ?
+            ORDER BY m.id DESC
+        """, (tournament_id,))
+        fixtures = [dict(row) for row in cursor.fetchall()]
+
+        # 5. Top Run Scorers (Leaderboard)
+        cursor.execute("""
+            SELECT p.id, p.name, p.avatar_url, t.name AS team_name,
+                   SUM(d.runs_batter) AS total_runs,
+                   COUNT(DISTINCT d.innings_id) AS innings_batted
+            FROM deliveries d
+            JOIN players p ON d.striker_id = p.id
+            JOIN innings i ON d.innings_id = i.id
+            JOIN matches m ON i.match_id = m.id
+            JOIN teams t ON i.batting_team_id = t.id
+            WHERE m.tournament_id = ?
+            GROUP BY p.id, p.name, p.avatar_url, t.name
+            ORDER BY total_runs DESC LIMIT 5
+        """, (tournament_id,))
+        top_scorers = [dict(row) for row in cursor.fetchall()]
+
+        # 6. Top Wicket Takers (Leaderboard)
+        cursor.execute("""
+            SELECT p.id, p.name, p.avatar_url, t.name AS team_name,
+                   SUM(CASE WHEN d.is_wicket = 1 AND d.is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS total_wickets
+            FROM deliveries d
+            JOIN players p ON d.bowler_id = p.id
+            JOIN innings i ON d.innings_id = i.id
+            JOIN matches m ON i.match_id = m.id
+            JOIN teams t ON i.bowling_team_id = t.id
+            WHERE m.tournament_id = ?
+            GROUP BY p.id, p.name, p.avatar_url, t.name
+            ORDER BY total_wickets DESC LIMIT 5
+        """, (tournament_id,))
+        top_bowlers = [dict(row) for row in cursor.fetchall()]
+
+        return {
+            "info": tourney_info,
+            "teams": teams,
+            "points_table": points_table,
+            "fixtures": fixtures,
+            "top_scorers": top_scorers,
+            "top_bowlers": top_bowlers
         }
-        
-    # Win / Tie Points Config
-    win_pts = tourney_info['win_points']
-    tie_pts = tourney_info['tie_points']
-    nr_pts = tourney_info['nr_points']
-    
-    # Process each match to calculate NRR and Points
-    for m in matches_list:
-        t1, t2 = m['team1_id'], m['team2_id']
-        status = m['status']
-        winner = m['winner_id']
-        margin = m['result_margin']
-        overs_limit = m['overs_limit']
-        
-        # We only count completed or abandoned/tied matches
-        if status not in ['completed', 'abandoned']:
-            continue
-            
-        # Initialize rows if teams are in tourney
-        if t1 not in table or t2 not in table:
-            continue
-            
-        table[t1]['played'] += 1
-        table[t2]['played'] += 1
-        
-        # Points allocation
-        if status == 'abandoned' or margin == 'no result':
-            table[t1]['nr'] += 1
-            table[t2]['nr'] += 1
-            table[t1]['points'] += nr_pts
-            table[t2]['points'] += nr_pts
-            # No NRR impact for abandoned matches
-            continue
-            
-        if margin == 'match tied':
-            table[t1]['tied'] += 1
-            table[t2]['tied'] += 1
-            table[t1]['points'] += tie_pts
-            table[t2]['points'] += tie_pts
-            # Tie typically has 0 NRR difference, but let's count actual runs scored/overs faced to be precise
-        elif winner == t1:
-            table[t1]['won'] += 1
-            table[t1]['points'] += win_pts
-            table[t2]['lost'] += 1
-        elif winner == t2:
-            table[t2]['won'] += 1
-            table[t2]['points'] += win_pts
-            table[t1]['lost'] += 1
-            
-        # NRR Runs and Overs faced accumulation
-        # Innings 1 details
-        i1_runs = m['i1_runs'] or 0
-        i1_wkts = m['i1_wkts'] or 0
-        i1_balls = m['i1_balls'] or 0
-        
-        # Innings 2 details
-        i2_runs = m['i2_runs'] or 0
-        i2_wkts = m['i2_wkts'] or 0
-        i2_balls = m['i2_balls'] or 0
-        
-        # Resolve actual batting & bowling teams for Innings 1 and Innings 2
-        bat_team_1 = m['i1_batting_team_id'] if m['i1_batting_team_id'] is not None else t1
-        bowl_team_1 = t2 if bat_team_1 == t1 else t1
-
-        bat_team_2 = m['i2_batting_team_id'] if m['i2_batting_team_id'] is not None else bowl_team_1
-        bowl_team_2 = t1 if bat_team_2 == t2 else t2
-        
-        # --- Innings 1 ---
-        if bat_team_1 in table and bowl_team_1 in table:
-            table[bat_team_1]['total_runs_scored'] += i1_runs
-            table[bowl_team_1]['total_runs_conceded'] += i1_runs
-            
-            # ICC Rule: If team is bowled out, overs faced is set to maximum overs limit
-            cursor.execute("SELECT COUNT(*) FROM match_players WHERE match_id = ? AND team_id = ?", (m['id'], bat_team_1))
-            bat1_players_count = cursor.fetchone()[0] or 11
-            bat1_all_out_wkts = bat1_players_count - 1
-            
-            if i1_wkts >= bat1_all_out_wkts:
-                table[bat_team_1]['total_overs_faced'] += overs_limit
-                table[bowl_team_1]['total_overs_bowled'] += overs_limit
-            else:
-                overs_faced_val = (i1_balls // 6) + (i1_balls % 6) / 6.0
-                table[bat_team_1]['total_overs_faced'] += overs_faced_val
-                table[bowl_team_1]['total_overs_bowled'] += overs_faced_val
-            
-        # --- Innings 2 ---
-        if bat_team_2 in table and bowl_team_2 in table:
-            table[bat_team_2]['total_runs_scored'] += i2_runs
-            table[bowl_team_2]['total_runs_conceded'] += i2_runs
-            
-            cursor.execute("SELECT COUNT(*) FROM match_players WHERE match_id = ? AND team_id = ?", (m['id'], bat_team_2))
-            bat2_players_count = cursor.fetchone()[0] or 11
-            bat2_all_out_wkts = bat2_players_count - 1
-            
-            if i2_wkts >= bat2_all_out_wkts:
-                table[bat_team_2]['total_overs_faced'] += overs_limit
-                table[bowl_team_2]['total_overs_bowled'] += overs_limit
-            else:
-                overs_faced_val = (i2_balls // 6) + (i2_balls % 6) / 6.0
-                table[bat_team_2]['total_overs_faced'] += overs_faced_val
-                table[bowl_team_2]['total_overs_bowled'] += overs_faced_val
-
-    # Finalize NRR calculations and sort table
-    points_table = []
-    for team_id, t_stats in table.items():
-        scored_rate = t_stats['total_runs_scored'] / t_stats['total_overs_faced'] if t_stats['total_overs_faced'] > 0 else 0.0
-        conceded_rate = t_stats['total_runs_conceded'] / t_stats['total_overs_bowled'] if t_stats['total_overs_bowled'] > 0 else 0.0
-        t_stats['nrr'] = round(scored_rate - conceded_rate, 3)
-        points_table.append(t_stats)
-        
-    # Sort by Points (descending), then Net Run Rate (descending), then Wins
-    points_table.sort(key=lambda x: (x['points'], x['nrr'], x['won']), reverse=True)
-    
-    # 4. Tournament Fixtures/Matches
-    cursor.execute("""
-        SELECT m.id, m.match_date, m.ground, m.match_format, m.status, m.result_margin,
-               t1.name AS team1_name, t2.name AS team2_name,
-               t1.logo_url AS team1_logo, t2.logo_url AS team2_logo
-        FROM matches m
-        JOIN teams t1 ON m.team1_id = t1.id
-        JOIN teams t2 ON m.team2_id = t2.id
-        WHERE m.tournament_id = ?
-        ORDER BY m.id DESC
-    """, (tournament_id,))
-    fixtures = [dict(row) for row in cursor.fetchall()]
-    
-    # 5. Top Run Scorers (Leaderboard)
-    cursor.execute("""
-        SELECT p.id, p.name, p.avatar_url, t.name AS team_name,
-               SUM(d.runs_batter) AS total_runs,
-               COUNT(DISTINCT d.innings_id) AS innings_batted
-        FROM deliveries d
-        JOIN players p ON d.striker_id = p.id
-        JOIN innings i ON d.innings_id = i.id
-        JOIN matches m ON i.match_id = m.id
-        JOIN teams t ON i.batting_team_id = t.id
-        WHERE m.tournament_id = ?
-        GROUP BY p.id, p.name, p.avatar_url, t.name
-        ORDER BY total_runs DESC LIMIT 5
-    """, (tournament_id,))
-    top_scorers = [dict(row) for row in cursor.fetchall()]
-    
-    # 6. Top Wicket Takers (Leaderboard)
-    cursor.execute("""
-        SELECT p.id, p.name, p.avatar_url, t.name AS team_name,
-               SUM(CASE WHEN d.is_wicket = 1 AND d.is_bowler_wicket = 1 THEN 1 ELSE 0 END) AS total_wickets
-        FROM deliveries d
-        JOIN players p ON d.bowler_id = p.id
-        JOIN innings i ON d.innings_id = i.id
-        JOIN matches m ON i.match_id = m.id
-        JOIN teams t ON i.bowling_team_id = t.id
-        WHERE m.tournament_id = ?
-        GROUP BY p.id, p.name, p.avatar_url, t.name
-        ORDER BY total_wickets DESC LIMIT 5
-    """, (tournament_id,))
-    top_bowlers = [dict(row) for row in cursor.fetchall()]
-    
-    conn.close()
-    
-    return {
-        "info": tourney_info,
-        "teams": teams,
-        "points_table": points_table,
-        "fixtures": fixtures,
-        "top_scorers": top_scorers,
-        "top_bowlers": top_bowlers
-    }
+    finally:
+        conn.close()

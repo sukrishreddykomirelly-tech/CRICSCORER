@@ -669,5 +669,333 @@ class TestRankingsAndAwardsAndIncremental(unittest.TestCase):
         self.assertEqual(st_after_team["awards"]["man_of_the_match"][0]["name"], "OptPlayer_Renamed")
 
 
+class TestPoolExhaustionRegressions(unittest.TestCase):
+    def setUp(self):
+        self._saved_env = {k: os.environ.get(k) for k in ("TESTING", "SQLITE_DB_PATH", "FIRESTORE_ENABLED")}
+        self._td = tempfile.TemporaryDirectory()
+        self._db_path = os.path.join(self._td.name, "pool_reg_suite.db")
+        os.environ["TESTING"] = "1"
+        os.environ["SQLITE_DB_PATH"] = self._db_path
+        os.environ["FIRESTORE_ENABLED"] = "false"
+        database.invalidate_match_state_cache()
+        database.invalidate_match_awards_cache()
+        rankings.invalidate_rankings_cache()
+        database.init_db()
+        self.client = cric_app.app.test_client()
+
+    def tearDown(self):
+        database.invalidate_match_state_cache()
+        database.invalidate_match_awards_cache()
+        rankings.invalidate_rankings_cache()
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        try:
+            self._td.cleanup()
+        except Exception:
+            pass
+
+    def _make_tracked_pool_connector(self, max_size=2):
+        import threading
+
+        lock = threading.Lock()
+        state = {"in_use": 0, "max_in_use": 0, "total_acquired": 0, "total_released": 0}
+        real_get_sqlite = postgres_db._get_sqlite_connection
+
+        class TrackedConn:
+            def __init__(self, inner):
+                self._inner = inner
+                self._closed = False
+
+            def cursor(self):
+                return self._inner.cursor()
+
+            def execute(self, *args, **kwargs):
+                return self._inner.execute(*args, **kwargs)
+
+            def commit(self):
+                return self._inner.commit()
+
+            def rollback(self):
+                return self._inner.rollback()
+
+            def close(self):
+                if self._closed:
+                    return None
+                self._closed = True
+                try:
+                    return self._inner.close()
+                finally:
+                    with lock:
+                        state["in_use"] -= 1
+                        state["total_released"] += 1
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def acquire():
+            with lock:
+                if state["in_use"] >= max_size:
+                    raise postgres_db.DatabaseConnectionError(
+                        f"PoolTimeout: simulated pool of size {max_size} exhausted"
+                    )
+                state["in_use"] += 1
+                state["total_acquired"] += 1
+                if state["in_use"] > state["max_in_use"]:
+                    state["max_in_use"] = state["in_use"]
+            return TrackedConn(real_get_sqlite())
+
+        return acquire, state
+
+    def test_exception_and_repeated_profile_failures_do_not_exhaust_pool(self):
+        mid, inn1_id, _, _, t1_pids, t2_pids = _seed_full_teams_and_match(overs_limit=5)
+        acquire, pool_state = self._make_tracked_pool_connector(max_size=2)
+
+        class BrokenCursor:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args, **kwargs):
+                if "FROM deliveries" in sql:
+                    raise RuntimeError("simulated SQL failure inside get_player_profile")
+                return self._inner.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        class BrokenConn:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def cursor(self):
+                return BrokenCursor(self._inner.cursor())
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def failing_conn():
+            return BrokenConn(acquire())
+
+        with patch("database.get_db_connection", side_effect=failing_conn):
+            for _ in range(10):
+                with self.assertRaises(RuntimeError):
+                    database.get_player_profile(t1_pids[0])
+            self.assertEqual(pool_state["in_use"], 0)
+            self.assertEqual(pool_state["total_acquired"], 10)
+            self.assertEqual(pool_state["total_released"], 10)
+
+        # Also test HTTP /api/player/<id>/profile failing repeatedly leaves 0 in-use connections
+        cric_app.app.config["PROPAGATE_EXCEPTIONS"] = False
+        try:
+            with patch("database.get_db_connection", side_effect=failing_conn):
+                for _ in range(8):
+                    resp = self.client.get(f"/api/player/{t1_pids[0]}/profile")
+                    self.assertEqual(resp.status_code, 500)
+                self.assertEqual(pool_state["in_use"], 0)
+        finally:
+            cric_app.app.config["PROPAGATE_EXCEPTIONS"] = True
+
+    def test_player_profile_postgresql_subqueries_aliased_and_valid(self):
+        import re
+
+        mid, inn1_id, _, _, t1_pids, t2_pids = _seed_full_teams_and_match(overs_limit=5)
+        # Seed a delivery so every batting/bowling/fielding stat branch runs
+        self.client.post(f"/api/match/{mid}/delivery", json={
+            "innings_id": inn1_id, "over_number": 1, "ball_of_over": 1, "delivery_count": 1,
+            "striker_id": t1_pids[0], "non_striker_id": t1_pids[1], "bowler_id": t2_pids[10],
+            "runs_batter": 4, "runs_extras": 0, "extra_type": None, "is_legal": 1,
+            "is_wicket": 0, "wicket_type": None, "player_dismissed_id": None, "fielder_id": None,
+            "is_bowler_wicket": 0, "commentary": "four"
+        })
+
+        executed_sql = []
+        orig_get_conn = database.get_db_connection
+
+        class SpyCursor:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args, **kwargs):
+                pg_sql = postgres_db._convert_qmark_placeholders(sql)
+                executed_sql.append(pg_sql)
+                # PostgreSQL forbids unaliased subqueries in FROM (...)
+                if re.search(r"\bFROM\s*\(\s*SELECT\b", pg_sql, re.IGNORECASE):
+                    assert re.search(r"\)\s+AS\s+[a-z_]\w*\b", pg_sql, re.IGNORECASE), (
+                        f"Unaliased FROM subquery invalid in PostgreSQL: {pg_sql}"
+                    )
+                return self._inner.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        class SpyConn:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def cursor(self):
+                return SpyCursor(self._inner.cursor())
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def spy_get_conn():
+            return SpyConn(orig_get_conn())
+
+        with patch("database.get_db_connection", side_effect=spy_get_conn):
+            profile = database.get_player_profile(t1_pids[0])
+            self.assertIsNotNone(profile)
+            self.assertEqual(profile["batting"]["runs"], 4)
+            self.assertGreaterEqual(len(executed_sql), 15)
+
+        # Verify all 6 subquery aliases specifically exist in executed SQL
+        joined_sql = "\n".join(executed_sql)
+        for alias in ("bat_hundreds", "bat_fifties", "bat_thirties", "bat_zeros", "bowl_five_wkts", "bowl_three_wkts"):
+            self.assertIn(f") AS {alias}", joined_sql)
+
+    def test_warm_rankings_cache_uses_zero_db_connections(self):
+        mid, inn1_id, _, _, t1_pids, t2_pids = _seed_full_teams_and_match(overs_limit=5)
+        self.client.post(f"/api/match/{mid}/delivery", json={
+            "innings_id": inn1_id, "over_number": 1, "ball_of_over": 1, "delivery_count": 1,
+            "striker_id": t1_pids[0], "non_striker_id": t1_pids[1], "bowler_id": t2_pids[10],
+            "runs_batter": 6, "runs_extras": 0, "extra_type": None, "is_legal": 1,
+            "is_wicket": 0, "wicket_type": None, "player_dismissed_id": None, "fielder_id": None,
+            "is_bowler_wicket": 0, "commentary": "six"
+        })
+        self.client.post(f"/api/match/{mid}/end_match", json={"outcome_type": "completed"})
+
+        # Prime warm cache
+        r1 = database.get_player_rankings()
+        self.assertEqual(r1["total_completed_matches"], 1)
+
+        with patch("database.get_db_connection", side_effect=AssertionError("Warm rankings hit must not acquire DB connection")):
+            r2 = database.get_player_rankings()
+            self.assertEqual(r2["batsmen"], r1["batsmen"])
+            api_resp = self.client.get("/api/rankings")
+            self.assertEqual(api_resp.status_code, 200)
+            self.assertEqual(api_resp.get_json()["data"]["batsmen"], r1["batsmen"])
+            page_resp = self.client.get("/rankings")
+            self.assertEqual(page_resp.status_code, 200)
+
+    def test_concurrent_rankings_misses_singleflight_and_exception_recovery(self):
+        import concurrent.futures
+        import threading
+        import time
+
+        mid, inn1_id, _, _, t1_pids, t2_pids = _seed_full_teams_and_match(overs_limit=5)
+        self.client.post(f"/api/match/{mid}/delivery", json={
+            "innings_id": inn1_id, "over_number": 1, "ball_of_over": 1, "delivery_count": 1,
+            "striker_id": t1_pids[0], "non_striker_id": t1_pids[1], "bowler_id": t2_pids[10],
+            "runs_batter": 4, "runs_extras": 0, "extra_type": None, "is_legal": 1,
+            "is_wicket": 0, "wicket_type": None, "player_dismissed_id": None, "fielder_id": None,
+            "is_bowler_wicket": 0, "commentary": "four"
+        })
+        self.client.post(f"/api/match/{mid}/end_match", json={"outcome_type": "completed"})
+        database.invalidate_rankings_cache()
+
+        orig_calc = rankings.calculate_player_rankings
+        call_counter = {"count": 0}
+        cnt_lock = threading.Lock()
+
+        def slow_calc(conn=None):
+            with cnt_lock:
+                call_counter["count"] += 1
+            time.sleep(0.12)
+            return orig_calc(conn=conn)
+
+        with patch("rankings.calculate_player_rankings", side_effect=slow_calc):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+                results = list(ex.map(lambda _: database.get_player_rankings(), range(8)))
+
+        self.assertEqual(call_counter["count"], 1)
+        self.assertEqual(len(results), 8)
+        for res in results:
+            self.assertEqual(res["total_completed_matches"], 1)
+
+        # Ensure exception inside calculate_player_rankings releases lock + conn cleanly
+        database.invalidate_rankings_cache()
+        acquire, pool_state = self._make_tracked_pool_connector(max_size=1)
+        with patch("database.get_db_connection", side_effect=acquire):
+            with patch("rankings.calculate_player_rankings", side_effect=RuntimeError("calc failed")):
+                with self.assertRaises(RuntimeError):
+                    database.get_player_rankings()
+            self.assertEqual(pool_state["in_use"], 0)
+            # Subsequent healthy call acquires lock & DB cleanly without deadlock
+            recovered = database.get_player_rankings()
+            self.assertEqual(recovered["total_completed_matches"], 1)
+            self.assertEqual(pool_state["in_use"], 0)
+
+    def test_nested_admin_helpers_and_early_returns_use_at_most_one_connection(self):
+        mid, inn1_id, _, _, t1_pids, t2_pids = _seed_full_teams_and_match(overs_limit=5)
+        self.client.post(f"/api/match/{mid}/delivery", json={
+            "innings_id": inn1_id, "over_number": 1, "ball_of_over": 1, "delivery_count": 1,
+            "striker_id": t1_pids[0], "non_striker_id": t1_pids[1], "bowler_id": t2_pids[10],
+            "runs_batter": 6, "runs_extras": 0, "extra_type": None, "is_legal": 1,
+            "is_wicket": 0, "wicket_type": None, "player_dismissed_id": None, "fielder_id": None,
+            "is_bowler_wicket": 0, "commentary": "six"
+        })
+        self.client.post(f"/api/match/{mid}/end_match", json={"outcome_type": "completed"})
+
+        with self.client.session_transaction() as sess:
+            sess["admin_logged_in"] = True
+            sess["admin_authenticated"] = True
+            sess["admin_user"] = "admin"
+            sess["admin_id"] = 1
+
+        acquire, pool_state = self._make_tracked_pool_connector(max_size=1)
+        with patch("database.get_postgres_connection", side_effect=acquire), \
+             patch("postgres_db.get_postgres_connection", side_effect=acquire):
+            self.assertEqual(self.client.get("/admin/awards").status_code, 200)
+            self.assertEqual(self.client.get(f"/admin/matches/{mid}/awards").status_code, 200)
+            self.assertEqual(
+                self.client.post(
+                    f"/admin/matches/{mid}/awards",
+                    data={"action": "save_override", "potm_id": str(t1_pids[0]), "notes": "test"},
+                ).status_code,
+                302,
+            )
+            self.assertEqual(
+                self.client.post(
+                    f"/admin/matches/{mid}",
+                    data={"action_type": "update_metadata", "match_format": "T20", "overs_limit": "5", "status": "completed"},
+                ).status_code,
+                302,
+            )
+            # Early return on empty player name must also close conn
+            self.assertEqual(
+                self.client.post(f"/admin/players/{t1_pids[0]}/edit", data={"name": "  "}).status_code,
+                302,
+            )
+
+        self.assertEqual(pool_state["in_use"], 0)
+        self.assertEqual(pool_state["max_in_use"], 1)
+
+    def test_postgres_connection_idempotent_close_and_gc_finalizer(self):
+        import concurrent.futures
+        import gc
+
+        fake_raw = MagicMock()
+        fake_raw.closed = False
+        fake_pool = MagicMock()
+        pconn = postgres_db.PostgresConnection(fake_raw, pool=fake_pool)
+
+        # Concurrent repeated .close() returns connection to pool at most once
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+            list(ex.map(lambda _: pconn.close(), range(12)))
+        fake_raw.rollback.assert_called_once()
+        fake_pool.putconn.assert_called_once_with(fake_raw)
+
+        # Abandoned wrapper without .close() still releases on GC via weakref.finalize
+        fake_raw_2 = MagicMock()
+        fake_raw_2.closed = False
+        fake_pool_2 = MagicMock()
+        abandoned = postgres_db.PostgresConnection(fake_raw_2, pool=fake_pool_2)
+        del abandoned
+        gc.collect()
+        fake_raw_2.rollback.assert_called_once()
+        fake_pool_2.putconn.assert_called_once_with(fake_raw_2)
+
+
 if __name__ == "__main__":
     unittest.main()

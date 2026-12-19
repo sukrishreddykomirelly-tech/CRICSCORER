@@ -36,13 +36,15 @@ def camera_scoring_page(match_id: int):
         pass
 
     conn = database.get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT status, current_innings_id FROM matches WHERE id = ?",
-        (match_id,),
-    )
-    row = cursor.fetchone()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT status, current_innings_id FROM matches WHERE id = ?",
+            (match_id,),
+        )
+        row = cursor.fetchone()
+    finally:
+        conn.close()
 
     if not row:
         return "Match not found", 404

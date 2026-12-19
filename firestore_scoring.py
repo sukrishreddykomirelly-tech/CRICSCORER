@@ -126,6 +126,7 @@ def get_all_players() -> Dict[int, Dict[str, Any]]:
         handle_firestore_error(e)
 
     # Always supplement with local SQLite players so newly added players are never missed
+    conn = None
     try:
         from database import get_db_connection
         conn = get_db_connection()
@@ -136,9 +137,14 @@ def get_all_players() -> Dict[int, Dict[str, Any]]:
             pid = int(row_dict["id"])
             if pid not in players or not players[pid].get("name"):
                 players[pid] = row_dict
-        conn.close()
     except Exception:
         pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
         
     _players_cache["data"] = players
     _players_cache["expires"] = now + _CACHE_TTL
@@ -345,16 +351,22 @@ def firestore_get_match_metadata(match_id: int) -> Optional[Dict[str, Any]]:
         t_id = int(row.get("team_id", 0))
         p_name = players.get(p_id, {}).get("name")
         if not p_name:
+            c_conn = None
             try:
                 from database import get_db_connection
                 c_conn = get_db_connection()
                 c_cur = c_conn.cursor()
                 c_cur.execute("SELECT name FROM players WHERE id = ?", (p_id,))
                 p_row = c_cur.fetchone()
-                c_conn.close()
                 p_name = p_row["name"] if p_row else f"Player {p_id}"
             except Exception:
-                p_name = f"Player {p_id}" 
+                p_name = f"Player {p_id}"
+            finally:
+                if c_conn is not None:
+                    try:
+                        c_conn.close()
+                    except Exception:
+                        pass
         p_dict = {"id": p_id, "name": p_name, "team_id": t_id}
         if t_id == team1_id:
             team1_squad.append(p_dict)
@@ -851,11 +863,17 @@ def firestore_get_live_matches() -> List[Dict[str, Any]]:
 # --- SQL MIRRORING (FAIL-SAFE HELPERS) ---
 
 def _get_sql_cursor():
+    conn = None
     try:
         from database import get_db_connection
         conn = get_db_connection()
         return conn, conn.cursor()
     except Exception:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
         return None, None
 
 

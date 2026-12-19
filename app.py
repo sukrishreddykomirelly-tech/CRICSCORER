@@ -505,6 +505,7 @@ def index():
 
     # Get top active players & teams to show on home dashboard
     players, teams, tournaments = [], [], []
+    conn = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -514,9 +515,14 @@ def index():
         teams = [dict(row) for row in cursor.fetchall()]
         cursor.execute("SELECT id, name FROM tournaments ORDER BY id DESC LIMIT 5")
         tournaments = [dict(row) for row in cursor.fetchall()]
-        conn.close()
     except Exception as e:
         print(f"Notice getting entities on index: {e}")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     # Calculate career rankings
 
@@ -583,14 +589,22 @@ def player_create():
         avatar_url = f"https://api.dicebear.com/7.x/bottts/svg?seed={name.replace(' ', '')}"
 
         conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO players (name, batting_style, bowling_style, is_keeper, avatar_url)
-            VALUES (?, ?, ?, ?, ?)
-        """, (name, batting_style, bowling_style, is_keeper, avatar_url))
-        player_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO players (name, batting_style, bowling_style, is_keeper, avatar_url)
+                VALUES (?, ?, ?, ?, ?)
+            """, (name, batting_style, bowling_style, is_keeper, avatar_url))
+            player_id = cursor.lastrowid
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
 
         try:
             from firestore_sync import sync_document_to_firestore
@@ -620,10 +634,12 @@ def player_profile(player_id):
 @app.route('/team/create', methods=['GET', 'POST'])
 def team_create():
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, name FROM players ORDER BY name ASC")
-    all_players = [dict(row) for row in cursor.fetchall()]
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, name FROM players ORDER BY name ASC")
+        all_players = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
 
     if request.method == 'POST':
         name = request.form['name']
@@ -631,16 +647,24 @@ def team_create():
         logo_url = f"https://api.dicebear.com/7.x/identicon/svg?seed={name.replace(' ', '')}"
 
         conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("INSERT INTO teams (name, logo_url) VALUES (?, ?)", (name, logo_url))
-        team_id = cursor.lastrowid
+        try:
+            cursor = conn.cursor()
+            cursor.execute("INSERT INTO teams (name, logo_url) VALUES (?, ?)", (name, logo_url))
+            team_id = cursor.lastrowid
 
-        # Add roster players
-        for p_id in selected_players:
-            cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_id, p_id))
+            # Add roster players
+            for p_id in selected_players:
+                cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_id, p_id))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
 
         try:
             from firestore_sync import sync_document_to_firestore
@@ -668,14 +692,16 @@ def team_profile(team_id):
         return "Team not found", 404
 
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT id, name FROM players
-        WHERE id NOT IN (SELECT player_id FROM team_players WHERE team_id = ?)
-        ORDER BY name
-    """, (team_id,))
-    available_players = [dict(row) for row in cursor.fetchall()]
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT id, name FROM players
+            WHERE id NOT IN (SELECT player_id FROM team_players WHERE team_id = ?)
+            ORDER BY name
+        """, (team_id,))
+        available_players = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
 
     return render_template("team_profile.html", t=team_data, available_players=available_players)
 
@@ -683,31 +709,40 @@ def team_profile(team_id):
 def team_add_player(team_id):
     name = request.form.get('name')
     existing_player_id = request.form.get('existing_player_id')
+    player_id = None
 
     conn = get_db_connection()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
 
-    if existing_player_id:
-        player_id = int(existing_player_id)
-        cursor.execute("SELECT COUNT(*) FROM team_players WHERE team_id = ? AND player_id = ?", (team_id, player_id))
-        if cursor.fetchone()[0] == 0:
+        if existing_player_id:
+            player_id = int(existing_player_id)
+            cursor.execute("SELECT COUNT(*) FROM team_players WHERE team_id = ? AND player_id = ?", (team_id, player_id))
+            if cursor.fetchone()[0] == 0:
+                cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_id, player_id))
+        elif name:
+            batting_style = request.form.get('batting_style', 'Right-hand bat')
+            bowling_style = request.form.get('bowling_style', 'None')
+            is_keeper = 1 if 'is_keeper' in request.form else 0
+            avatar_url = f"https://api.dicebear.com/7.x/bottts/svg?seed={name.replace(' ', '')}"
+
+            cursor.execute("""
+                INSERT INTO players (name, batting_style, bowling_style, is_keeper, avatar_url)
+                VALUES (?, ?, ?, ?, ?)
+            """, (name, batting_style, bowling_style, is_keeper, avatar_url))
+            player_id = cursor.lastrowid
+
             cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_id, player_id))
-    elif name:
-        batting_style = request.form.get('batting_style', 'Right-hand bat')
-        bowling_style = request.form.get('bowling_style', 'None')
-        is_keeper = 1 if 'is_keeper' in request.form else 0
-        avatar_url = f"https://api.dicebear.com/7.x/bottts/svg?seed={name.replace(' ', '')}"
 
-        cursor.execute("""
-            INSERT INTO players (name, batting_style, bowling_style, is_keeper, avatar_url)
-            VALUES (?, ?, ?, ?, ?)
-        """, (name, batting_style, bowling_style, is_keeper, avatar_url))
-        player_id = cursor.lastrowid
-
-        cursor.execute("INSERT INTO team_players (team_id, player_id) VALUES (?, ?)", (team_id, player_id))
-
-    conn.commit()
-    conn.close()
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
     if name and player_id:
         try:
@@ -729,23 +764,31 @@ def team_add_player(team_id):
 # --- TOURNAMENTS ---
 
 def _create_tournament_post():
-    conn = get_db_connection()
-    cursor = conn.cursor()
     name = request.form['name']
     win_pts = int(request.form.get('win_points', 2))
     tie_pts = int(request.form.get('tie_points', 1))
     nr_pts = int(request.form.get('nr_points', 1))
     selected_teams = request.form.getlist('teams')
 
-    cursor.execute("INSERT INTO tournaments (name, win_points, tie_points, nr_points) VALUES (?, ?, ?, ?)",
-                   (name, win_pts, tie_pts, nr_pts))
-    t_id = cursor.lastrowid
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO tournaments (name, win_points, tie_points, nr_points) VALUES (?, ?, ?, ?)",
+                       (name, win_pts, tie_pts, nr_pts))
+        t_id = cursor.lastrowid
 
-    for team_id in selected_teams:
-        cursor.execute("INSERT INTO tournament_teams (tournament_id, team_id) VALUES (?, ?)", (t_id, team_id))
+        for team_id in selected_teams:
+            cursor.execute("INSERT INTO tournament_teams (tournament_id, team_id) VALUES (?, ?)", (t_id, team_id))
 
-    conn.commit()
-    conn.close()
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
     try:
         from firestore_sync import sync_document_to_firestore
@@ -773,13 +816,15 @@ def tournaments_list():
         return _create_tournament_post()
 
     conn = get_db_connection()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM tournaments ORDER BY id DESC")
-    tournaments = [dict(row) for row in cursor.fetchall()]
-    cursor.execute("SELECT id, name FROM teams ORDER BY name ASC")
-    teams = [dict(row) for row in cursor.fetchall()]
-    conn.close()
+        cursor.execute("SELECT * FROM tournaments ORDER BY id DESC")
+        tournaments = [dict(row) for row in cursor.fetchall()]
+        cursor.execute("SELECT id, name FROM teams ORDER BY name ASC")
+        teams = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
 
     return render_template("tournaments.html", tournaments=tournaments, teams=teams)
 
@@ -795,46 +840,56 @@ def tournament_detail(tournament_id):
 @app.route('/match/create', methods=['GET', 'POST'])
 def match_create():
     conn = get_db_connection()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
+
+        if request.method == 'POST':
+            team1_id = int(request.form['team1'])
+            team2_id = int(request.form['team2'])
+            match_format = request.form['format']
+            overs_limit = int(request.form['overs_limit'])
+            ground = request.form['ground']
+            match_date = request.form['match_date']
+            match_time = request.form['match_time']
+            tournament_id = request.form.get('tournament')
+            tournament_id = int(tournament_id) if tournament_id else None
+
+            team1_xi = request.form.getlist('team1_xi')
+            team2_xi = request.form.getlist('team2_xi')
+            single_batting = 1 if 'single_batting' in request.form else 0
+
+            cursor.execute("""
+                INSERT INTO matches (tournament_id, team1_id, team2_id, match_format, overs_limit, ground, match_date, match_time, status, single_batting)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?)
+            """, (tournament_id, team1_id, team2_id, match_format, overs_limit, ground, match_date, match_time, single_batting))
+            match_id = cursor.lastrowid
+
+            # Insert playing XI rosters
+            inserted_players = set()
+            for order, p_id in enumerate(team1_xi):
+                key = (team1_id, int(p_id))
+                if key not in inserted_players:
+                    cursor.execute("INSERT INTO match_players (match_id, team_id, player_id, batting_order) VALUES (?, ?, ?, ?)",
+                                   (match_id, team1_id, p_id, order + 1))
+                    inserted_players.add(key)
+            for order, p_id in enumerate(team2_xi):
+                key = (team2_id, int(p_id))
+                if key not in inserted_players:
+                    cursor.execute("INSERT INTO match_players (match_id, team_id, player_id, batting_order) VALUES (?, ?, ?, ?)",
+                                   (match_id, team2_id, p_id, order + 1))
+                    inserted_players.add(key)
+
+            conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
     if request.method == 'POST':
-        team1_id = int(request.form['team1'])
-        team2_id = int(request.form['team2'])
-        match_format = request.form['format']
-        overs_limit = int(request.form['overs_limit'])
-        ground = request.form['ground']
-        match_date = request.form['match_date']
-        match_time = request.form['match_time']
-        tournament_id = request.form.get('tournament')
-        tournament_id = int(tournament_id) if tournament_id else None
-
-        team1_xi = request.form.getlist('team1_xi')
-        team2_xi = request.form.getlist('team2_xi')
-        single_batting = 1 if 'single_batting' in request.form else 0
-
-        cursor.execute("""
-            INSERT INTO matches (tournament_id, team1_id, team2_id, match_format, overs_limit, ground, match_date, match_time, status, single_batting)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?)
-        """, (tournament_id, team1_id, team2_id, match_format, overs_limit, ground, match_date, match_time, single_batting))
-        match_id = cursor.lastrowid
-
-        # Insert playing XI rosters
-        inserted_players = set()
-        for order, p_id in enumerate(team1_xi):
-            key = (team1_id, int(p_id))
-            if key not in inserted_players:
-                cursor.execute("INSERT INTO match_players (match_id, team_id, player_id, batting_order) VALUES (?, ?, ?, ?)",
-                               (match_id, team1_id, p_id, order + 1))
-                inserted_players.add(key)
-        for order, p_id in enumerate(team2_xi):
-            key = (team2_id, int(p_id))
-            if key not in inserted_players:
-                cursor.execute("INSERT INTO match_players (match_id, team_id, player_id, batting_order) VALUES (?, ?, ?, ?)",
-                               (match_id, team2_id, p_id, order + 1))
-                inserted_players.add(key)
-
-        conn.commit()
-        conn.close()
 
         try:
             from firestore_scoring import is_firestore_enabled, _get_db
@@ -881,144 +936,135 @@ def match_create():
 
         return redirect(url_for('match_toss', match_id=match_id))
 
-    cursor.execute("SELECT id, name FROM teams ORDER BY name ASC")
-    teams = [dict(row) for row in cursor.fetchall()]
-    cursor.execute("SELECT id, name FROM tournaments ORDER BY name ASC")
-    tourneys = [dict(row) for row in cursor.fetchall()]
-    conn.close()
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, name FROM teams ORDER BY name ASC")
+        teams = [dict(row) for row in cursor.fetchall()]
+        cursor.execute("SELECT id, name FROM tournaments ORDER BY name ASC")
+        tourneys = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
 
     return render_template("match_create.html", teams=teams, tournaments=tourneys)
 
 @app.route('/match/<int:match_id>/toss', methods=['GET', 'POST'])
 def match_toss(match_id):
     conn = get_db_connection()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
-    match_row = cursor.fetchone()
-    if not match_row:
+        cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
+        match_row = cursor.fetchone()
+        if not match_row:
+            return "Match not found", 404
+
+        cursor.execute("SELECT name FROM teams WHERE id = ?", (match_row['team1_id'],))
+        t1_name = cursor.fetchone()['name']
+        cursor.execute("SELECT name FROM teams WHERE id = ?", (match_row['team2_id'],))
+        t2_name = cursor.fetchone()['name']
+
+        if request.method == 'POST':
+            toss_winner_id = int(request.form['toss_winner'])
+            toss_decision = request.form['toss_decision']
+
+            try:
+                from firestore_scoring import is_firestore_enabled, firestore_set_toss
+                if is_firestore_enabled():
+                    firestore_set_toss(match_id, toss_winner_id, toss_decision)
+            except Exception:
+                pass
+
+            cursor.execute("""
+                UPDATE matches
+                SET toss_winner_id = ?, toss_decision = ?, status = 'toss_done'
+                WHERE id = ?
+            """, (toss_winner_id, toss_decision, match_id))
+            conn.commit()
+            return redirect(url_for('match_setup_crease', match_id=match_id))
+
+        return render_template(
+            "match_toss.html",
+            match=dict(match_row),
+            t1_id=match_row['team1_id'],
+            t1_name=t1_name,
+            t2_id=match_row['team2_id'],
+            t2_name=t2_name
+        )
+    finally:
         conn.close()
-        return "Match not found", 404
-
-    cursor.execute("SELECT name FROM teams WHERE id = ?", (match_row['team1_id'],))
-    t1_name = cursor.fetchone()['name']
-    cursor.execute("SELECT name FROM teams WHERE id = ?", (match_row['team2_id'],))
-    t2_name = cursor.fetchone()['name']
-
-    if request.method == 'POST':
-        toss_winner_id = int(request.form['toss_winner'])
-        toss_decision = request.form['toss_decision']
-
-        try:
-            from firestore_scoring import is_firestore_enabled, firestore_set_toss
-            if is_firestore_enabled():
-                firestore_set_toss(match_id, toss_winner_id, toss_decision)
-        except Exception:
-            pass
-
-        cursor.execute("""
-            UPDATE matches
-            SET toss_winner_id = ?, toss_decision = ?, status = 'toss_done'
-            WHERE id = ?
-        """, (toss_winner_id, toss_decision, match_id))
-        conn.commit()
-        conn.close()
-        return redirect(url_for('match_setup_crease', match_id=match_id))
-
-
-    conn.close()
-    return render_template(
-        "match_toss.html",
-        match=dict(match_row),
-        t1_id=match_row['team1_id'],
-        t1_name=t1_name,
-        t2_id=match_row['team2_id'],
-        t2_name=t2_name
-    )
 
 @app.route('/match/<int:match_id>/setup_crease', methods=['GET', 'POST'])
 def match_setup_crease(match_id):
     conn = get_db_connection()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
 
-    # Load match to identify batting team and lists of players
-    cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
-    match_row = cursor.fetchone()
-    if not match_row:
+        # Load match to identify batting team and lists of players
+        cursor.execute("SELECT * FROM matches WHERE id = ?", (match_id,))
+        match_row = cursor.fetchone()
+        if not match_row:
+            return "Match not found", 404
+
+        t1, t2 = match_row['team1_id'], match_row['team2_id']
+        toss_winner = match_row['toss_winner_id']
+        decision = match_row['toss_decision']
+
+        # Determine batting/bowling teams for Innings 1
+        # If Team A wins toss and decides to bat -> Team A bats, Team B bowls
+        # If Team A wins toss and decides to bowl -> Team B bats, Team A bowls
+        if toss_winner == t1:
+            bat_team = t1 if decision == 'bat' else t2
+            bowl_team = t2 if decision == 'bat' else t1
+        else:
+            bat_team = t2 if decision == 'bat' else t1
+            bowl_team = t1 if decision == 'bat' else t2
+
+        # Get player squad lists
+        cursor.execute("""
+            SELECT mp.player_id, p.name
+            FROM match_players mp
+            JOIN players p ON mp.player_id = p.id
+            WHERE mp.match_id = ? AND mp.team_id = ?
+        """, (match_id, bat_team))
+        batters = [dict(row) for row in cursor.fetchall()]
+
+        cursor.execute("""
+            SELECT mp.player_id, p.name
+            FROM match_players mp
+            JOIN players p ON mp.player_id = p.id
+            WHERE mp.match_id = ? AND mp.team_id = ?
+        """, (match_id, bowl_team))
+        bowlers = [dict(row) for row in cursor.fetchall()]
+
+        if request.method == 'POST':
+            striker_id = int(request.form['striker'])
+            non_striker_id = int(request.form['non_striker'])
+            bowler_id = int(request.form['bowler'])
+
+            # Create Innings 1 row
+            cursor.execute("""
+                INSERT INTO innings (match_id, innings_number, batting_team_id, bowling_team_id, status)
+                VALUES (?, 1, ?, ?, 'ongoing')
+            """, (match_id, bat_team, bowl_team))
+            innings_id = cursor.lastrowid
+
+            # Update match status to live and current innings ID
+            cursor.execute("UPDATE matches SET status = 'live', current_innings_id = ? WHERE id = ?", (innings_id, match_id))
+            conn.commit()
+
+            # Set starting crease for the first innings
+            cursor.execute("""
+                UPDATE innings
+                SET current_striker_id = ?, current_non_striker_id = ?, current_bowler_id = ?
+                WHERE id = ?
+            """, (striker_id, non_striker_id, bowler_id, innings_id))
+
+            conn.commit()
+    finally:
         conn.close()
-        return "Match not found", 404
-
-    t1, t2 = match_row['team1_id'], match_row['team2_id']
-    toss_winner = match_row['toss_winner_id']
-    decision = match_row['toss_decision']
-
-    # Determine batting/bowling teams for Innings 1
-    # If Team A wins toss and decides to bat -> Team A bats, Team B bowls
-    # If Team A wins toss and decides to bowl -> Team B bats, Team A bowls
-    if toss_winner == t1:
-        bat_team = t1 if decision == 'bat' else t2
-        bowl_team = t2 if decision == 'bat' else t1
-    else:
-        bat_team = t2 if decision == 'bat' else t1
-        bowl_team = t1 if decision == 'bat' else t2
-
-    # Get player squad lists
-    cursor.execute("""
-        SELECT mp.player_id, p.name
-        FROM match_players mp
-        JOIN players p ON mp.player_id = p.id
-        WHERE mp.match_id = ? AND mp.team_id = ?
-    """, (match_id, bat_team))
-    batters = [dict(row) for row in cursor.fetchall()]
-
-    cursor.execute("""
-        SELECT mp.player_id, p.name
-        FROM match_players mp
-        JOIN players p ON mp.player_id = p.id
-        WHERE mp.match_id = ? AND mp.team_id = ?
-    """, (match_id, bowl_team))
-    bowlers = [dict(row) for row in cursor.fetchall()]
 
     if request.method == 'POST':
-        striker_id = int(request.form['striker'])
-        non_striker_id = int(request.form['non_striker'])
-        bowler_id = int(request.form['bowler'])
-
-        # Create Innings 1 row
-        cursor.execute("""
-            INSERT INTO innings (match_id, innings_number, batting_team_id, bowling_team_id, status)
-            VALUES (?, 1, ?, ?, 'ongoing')
-        """, (match_id, bat_team, bowl_team))
-        innings_id = cursor.lastrowid
-
-        # Update match status to live and current innings ID
-        cursor.execute("UPDATE matches SET status = 'live', current_innings_id = ? WHERE id = ?", (innings_id, match_id))
-        conn.commit()
-
-        # We need to save an initial setup delivery or just set crease
-        # In our hydrated loader, we read the crease batters from the FIRST delivery in the DB.
-        # So we MUST write a dummy setup entry or save crease.
-        # To handle crease assignment beautifully, we write a "zero" delivery representing the crease setup!
-        # This is clean and matches the replay engine expectations.
-        # But wait! If we do that, we have a delivery with 0 runs, not a wicket, etc.
-        # Let's save a "dead" delivery that contains the starting batsman and bowler!
-        # Wait, if we just save a setup ball where everything is zero and is_legal is 0? No, that would progress score.
-        # Better: let's save a record that designates the crease setup, or we can just save it as delivery 0.
-        # Let's write the first real delivery in the scoring console. In the console, the striker/non-striker/bowler
-        # are posted with the ball event. So we don't need a dummy ball! The very first ball posted will define the starting crease.
-        # But wait, to show the scoring screen *before* the first ball is bowled, we need to know who is batting.
-        # Let's store the current striker, non-striker, and bowler IDs as fields in the `innings` table!
-        # Yes! Let's alter the innings table schema to include these, or just write them to a small cache.
-        # Set them for the first innings
-        cursor.execute("""
-            UPDATE innings
-            SET current_striker_id = ?, current_non_striker_id = ?, current_bowler_id = ?
-            WHERE id = ?
-        """, (striker_id, non_striker_id, bowler_id, innings_id))
-
-        conn.commit()
-        conn.close()
-
         try:
             from firestore_scoring import is_firestore_enabled, _get_db
             if is_firestore_enabled():
@@ -1051,8 +1097,6 @@ def match_setup_crease(match_id):
 
         return redirect(url_for('match_scoring_console', match_id=match_id))
 
-
-    conn.close()
     return render_template("match_setup_crease.html", match_id=match_id, batters=batters, bowlers=bowlers)
 
 @app.route('/match/<int:match_id>/score')
@@ -1074,10 +1118,12 @@ def match_scoring_console(match_id):
 
     # Fetch match details
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT status, current_innings_id FROM matches WHERE id = ?", (match_id,))
-    row = cursor.fetchone()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT status, current_innings_id FROM matches WHERE id = ?", (match_id,))
+        row = cursor.fetchone()
+    finally:
+        conn.close()
 
     if not row:
         return "Match not found", 404
@@ -1391,16 +1437,18 @@ def api_substitute_player(match_id):
 @app.route('/api/team/<int:team_id>/players')
 def api_team_players(team_id):
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT p.id, p.name
-        FROM team_players tp
-        JOIN players p ON tp.player_id = p.id
-        WHERE tp.team_id = ?
-        ORDER BY p.name ASC
-    """, (team_id,))
-    players = [dict(row) for row in cursor.fetchall()]
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT p.id, p.name
+            FROM team_players tp
+            JOIN players p ON tp.player_id = p.id
+            WHERE tp.team_id = ?
+            ORDER BY p.name ASC
+        """, (team_id,))
+        players = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
     return jsonify(players)
 
 @app.route('/api/player/<int:player_id>/profile')

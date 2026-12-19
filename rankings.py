@@ -17,11 +17,13 @@ import database
 
 RANKINGS_CACHE_KEY = "player_rankings_v1"
 _RANKINGS_CACHE_LOCK = threading.Lock()
+_RANKINGS_RECALC_LOCK = threading.Lock()
 _RANKINGS_MEMORY_CACHE: Dict[str, Any] = {
     "db_id": None,
     "completed_count": None,
     "max_match_id": None,
     "invalidated": True,
+    "epoch": 0,
     "data": None,
 }
 
@@ -43,6 +45,7 @@ def invalidate_rankings_cache(conn=None):
         _RANKINGS_MEMORY_CACHE["data"] = None
         _RANKINGS_MEMORY_CACHE["completed_count"] = None
         _RANKINGS_MEMORY_CACHE["max_match_id"] = None
+        _RANKINGS_MEMORY_CACHE["epoch"] += 1
 
     close_conn = False
     try:
@@ -66,100 +69,116 @@ def invalidate_rankings_cache(conn=None):
                 pass
 
 
+def _get_warm_memory_rankings(db_id: str) -> Optional[Dict[str, Any]]:
+    with _RANKINGS_CACHE_LOCK:
+        if (
+            not _RANKINGS_MEMORY_CACHE["invalidated"]
+            and _RANKINGS_MEMORY_CACHE["data"] is not None
+            and _RANKINGS_MEMORY_CACHE["db_id"] == db_id
+        ):
+            return copy.deepcopy(_RANKINGS_MEMORY_CACHE["data"])
+    return None
+
+
 def get_cached_player_rankings(conn=None, force_refresh: bool = False) -> Dict[str, Any]:
-    """Return cached career rankings from L1 memory or L2 DB cache unless invalidated/stale."""
+    """Return cached career rankings from L1 memory (no DB conn) or L2 DB cache with singleflight calculation."""
     if conn is not None:
         return calculate_player_rankings(conn=conn)
 
     db_id = _current_db_cache_key()
-    conn = database.get_db_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM matches WHERE status = 'completed'")
-        c_row = cur.fetchone()
-        completed_count = int(c_row[0] or 0) if c_row else 0
-        max_match_id = int(c_row[1] or 0) if c_row else 0
+    if not force_refresh:
+        warm = _get_warm_memory_rankings(db_id)
+        if warm is not None:
+            return warm
 
-        cache_row = None
+    with _RANKINGS_RECALC_LOCK:
+        if not force_refresh:
+            warm = _get_warm_memory_rankings(db_id)
+            if warm is not None:
+                return warm
+
+        with _RANKINGS_CACHE_LOCK:
+            start_epoch = _RANKINGS_MEMORY_CACHE["epoch"]
+
+        conn = database.get_db_connection()
         try:
-            cur.execute(
-                "SELECT id, params_json, result_json, completed_matches_count "
-                "FROM admin_statistics_cache WHERE stat_key = ? LIMIT 1",
-                (RANKINGS_CACHE_KEY,),
-            )
-            cache_row = cur.fetchone()
-        except Exception:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM matches WHERE status = 'completed'")
+            c_row = cur.fetchone()
+            completed_count = int(c_row[0] or 0) if c_row else 0
+            max_match_id = int(c_row[1] or 0) if c_row else 0
+
             cache_row = None
+            try:
+                cur.execute(
+                    "SELECT id, params_json, result_json, completed_matches_count "
+                    "FROM admin_statistics_cache WHERE stat_key = ? LIMIT 1",
+                    (RANKINGS_CACHE_KEY,),
+                )
+                cache_row = cur.fetchone()
+            except Exception:
+                cache_row = None
 
-        db_cache_invalidated = cache_row is not None and int(cache_row["completed_matches_count"]) < 0
+            db_cache_invalidated = cache_row is not None and int(cache_row["completed_matches_count"]) < 0
 
-        if not force_refresh and not db_cache_invalidated:
-            with _RANKINGS_CACHE_LOCK:
-                if (
-                    not _RANKINGS_MEMORY_CACHE["invalidated"]
-                    and _RANKINGS_MEMORY_CACHE["data"] is not None
-                    and _RANKINGS_MEMORY_CACHE["db_id"] == db_id
-                    and _RANKINGS_MEMORY_CACHE["completed_count"] == completed_count
-                    and _RANKINGS_MEMORY_CACHE["max_match_id"] == max_match_id
-                ):
-                    return copy.deepcopy(_RANKINGS_MEMORY_CACHE["data"])
-
-            if cache_row is not None:
+            if not force_refresh and not db_cache_invalidated and cache_row is not None:
                 try:
                     cached_cnt = int(cache_row["completed_matches_count"])
                     cached_params = json.loads(cache_row["params_json"] or "{}")
                     if cached_cnt == completed_count and cached_params.get("max_match_id") == max_match_id:
                         parsed = json.loads(cache_row["result_json"])
                         with _RANKINGS_CACHE_LOCK:
-                            _RANKINGS_MEMORY_CACHE.update({
-                                "db_id": db_id,
-                                "completed_count": completed_count,
-                                "max_match_id": max_match_id,
-                                "invalidated": False,
-                                "data": copy.deepcopy(parsed),
-                            })
+                            if _RANKINGS_MEMORY_CACHE["epoch"] == start_epoch:
+                                _RANKINGS_MEMORY_CACHE.update({
+                                    "db_id": db_id,
+                                    "completed_count": completed_count,
+                                    "max_match_id": max_match_id,
+                                    "invalidated": False,
+                                    "data": copy.deepcopy(parsed),
+                                })
                         return parsed
                 except Exception:
                     pass
 
-        fresh = calculate_player_rankings(conn=conn)
-        params_json = json.dumps({"scope": "career", "max_match_id": max_match_id}, sort_keys=True)
-        result_json = json.dumps(fresh)
-        try:
-            if cache_row is not None:
-                cur.execute(
-                    "UPDATE admin_statistics_cache "
-                    "SET params_json = ?, result_json = ?, completed_matches_count = ?, calculated_at = CURRENT_TIMESTAMP "
-                    "WHERE id = ?",
-                    (params_json, result_json, completed_count, cache_row["id"]),
-                )
-            else:
-                cur.execute(
-                    "INSERT INTO admin_statistics_cache (stat_key, params_json, result_json, completed_matches_count) "
-                    "VALUES (?, ?, ?, ?)",
-                    (RANKINGS_CACHE_KEY, params_json, result_json, completed_count),
-                )
-            conn.commit()
-        except Exception:
+            fresh = calculate_player_rankings(conn=conn)
+            params_json = json.dumps({"scope": "career", "max_match_id": max_match_id}, sort_keys=True)
+            result_json = json.dumps(fresh)
             try:
-                conn.rollback()
+                if cache_row is not None:
+                    cur.execute(
+                        "UPDATE admin_statistics_cache "
+                        "SET params_json = ?, result_json = ?, completed_matches_count = ?, calculated_at = CURRENT_TIMESTAMP "
+                        "WHERE id = ?",
+                        (params_json, result_json, completed_count, cache_row["id"]),
+                    )
+                else:
+                    cur.execute(
+                        "INSERT INTO admin_statistics_cache (stat_key, params_json, result_json, completed_matches_count) "
+                        "VALUES (?, ?, ?, ?)",
+                        (RANKINGS_CACHE_KEY, params_json, result_json, completed_count),
+                    )
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+
+            with _RANKINGS_CACHE_LOCK:
+                if _RANKINGS_MEMORY_CACHE["epoch"] == start_epoch:
+                    _RANKINGS_MEMORY_CACHE.update({
+                        "db_id": db_id,
+                        "completed_count": completed_count,
+                        "max_match_id": max_match_id,
+                        "invalidated": False,
+                        "data": copy.deepcopy(fresh),
+                    })
+            return fresh
+        finally:
+            try:
+                conn.close()
             except Exception:
                 pass
-
-        with _RANKINGS_CACHE_LOCK:
-            _RANKINGS_MEMORY_CACHE.update({
-                "db_id": db_id,
-                "completed_count": completed_count,
-                "max_match_id": max_match_id,
-                "invalidated": False,
-                "data": copy.deepcopy(fresh),
-            })
-        return fresh
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 
 def calculate_player_rankings(conn=None) -> Dict[str, Any]:
@@ -476,7 +495,7 @@ def get_player_career_ranking_summary(player_id: int, rankings: Optional[Dict[st
     Returns the career ranking position, ratings, and stats for a specific player across all 3 categories.
     """
     if rankings is None:
-        rankings = calculate_player_rankings()
+        rankings = get_cached_player_rankings()
 
     bat_entry = next((b for b in rankings["batsmen"] if b["player_id"] == player_id), None)
     bowl_entry = next((bw for bw in rankings["bowlers"] if bw["player_id"] == player_id), None)
