@@ -51,8 +51,10 @@
             this.currentObjectUrl = null;
             this.currentSpeed = 1;
             this.estimatedDurationSec = 0;
+            this.deliveryStartOffsetSec = 0;
             this._isBusy = false;
             this._isSeeking = false;
+            this._suppressEmptyError = false;
             this._loadToken = 0;
             this._rafId = null;
 
@@ -112,8 +114,18 @@
             if (this.btnPlay) {
                 this.btnPlay.addEventListener("click", () => {
                     if (!this.videoEl) return;
+                    if (this.videoEl.error) {
+                        this._handleMediaError();
+                        return;
+                    }
                     if (this.videoEl.paused) {
-                        this.videoEl.play().catch(() => {});
+                        this.videoEl.play().catch((err) => {
+                            if (err && (err.name === "AbortError" || err.name === "NotAllowedError")) {
+                                this._updatePlayButton();
+                                return;
+                            }
+                            this._handleMediaError(err && err.message ? err.message : null);
+                        });
                     } else {
                         this.videoEl.pause();
                     }
@@ -143,6 +155,12 @@
                 this.videoEl.addEventListener("loadedmetadata", () => {
                     this.videoEl.playbackRate = this.currentSpeed;
                     this._syncTimeUi();
+                });
+                this.videoEl.addEventListener("error", () => {
+                    if (this._suppressEmptyError || !this.videoEl.getAttribute("src")) {
+                        return;
+                    }
+                    this._handleMediaError();
                 });
             }
 
@@ -330,6 +348,45 @@
             });
         }
 
+        _getUnavailableMessage(reason) {
+            switch (reason) {
+                case "incomplete_header":
+                    return "Recording header incomplete for this segment. Record slightly longer before opening DRS.";
+                case "no_clusters":
+                    return "No valid video clusters found for this segment.";
+                case "no_video_keyframe":
+                    return "No decodable video keyframe found in this segment yet.";
+                case "no_chunks":
+                default:
+                    return "No video chunks recorded for this segment.";
+            }
+        }
+
+        _handleMediaError(customMsg) {
+            const mediaErr = this.videoEl ? this.videoEl.error : null;
+            let detail = customMsg || "";
+            if (!detail && mediaErr) {
+                const codeMap = {
+                    1: "playback aborted",
+                    2: "media read/network error",
+                    3: "video decode error (missing keyframe or corrupted cluster)",
+                    4: "unsupported video codec or empty stream",
+                };
+                detail = codeMap[mediaErr.code] || `media error code ${mediaErr.code}`;
+                if (mediaErr.message) {
+                    detail = `${detail}: ${mediaErr.message}`;
+                }
+            } else if (!detail) {
+                detail = "video frame did not become ready for playback";
+            }
+            this.estimatedDurationSec = 0;
+            this.deliveryStartOffsetSec = 0;
+            if (this.seekSlider) this.seekSlider.value = "0";
+            if (this.timeLabel) this.timeLabel.textContent = "00:00 / 00:00";
+            this._showEmpty(`Replay unavailable (${detail}). Protected DRS footage remains intact.`);
+            this._updatePlayButton();
+        }
+
         async loadSegmentAt(idx) {
             if (!this.snapshot || !this.snapshot.segments.length) {
                 this._showEmpty("No recorded delivery segments available yet.");
@@ -353,15 +410,27 @@
             this._isSeeking = false;
             const token = ++this._loadToken;
             this._revokeVideoUrl();
+            this.deliveryStartOffsetSec = 0;
+
             const res = await this.videoMemory.buildReplayBlob(seg);
             if (token !== this._loadToken) return;
-            if (!res.blob) {
+            if (!res || !res.blob) {
                 this.estimatedDurationSec = 0;
-                this._showEmpty("No video chunks recorded for this segment.");
+                if (this.seekSlider) this.seekSlider.value = "0";
+                if (this.timeLabel) this.timeLabel.textContent = "00:00 / 00:00";
+                this._showEmpty(this._getUnavailableMessage(res ? res.reason : "no_chunks"));
+                this._updatePlayButton();
                 return;
             }
 
             this.estimatedDurationSec = res.durationSec || 0;
+            this.deliveryStartOffsetSec =
+                Number.isFinite(res.deliveryStartOffsetSec) && res.deliveryStartOffsetSec > 0
+                    ? res.deliveryStartOffsetSec
+                    : 0;
+            if (this.segLabelEl && this.deliveryStartOffsetSec >= 0.5) {
+                this.segLabelEl.textContent = `${formatSegmentLabel(seg)} (+${Math.round(this.deliveryStartOffsetSec)}s pre-roll)`;
+            }
             if (this.seekSlider) this.seekSlider.value = "0";
             if (this.timeLabel) {
                 this.timeLabel.textContent = `00:00 / ${formatTimeSec(this.estimatedDurationSec)}`;
@@ -369,42 +438,53 @@
             if (this.emptyMsgEl) this.emptyMsgEl.style.display = "none";
             this.currentObjectUrl = URL.createObjectURL(res.blob);
             if (this.videoEl) {
+                this._suppressEmptyError = false;
                 this.videoEl.dataset.drsTimelineReady = "0";
                 this.videoEl.pause();
                 this.videoEl.src = this.currentObjectUrl;
                 this.videoEl.playbackRate = this.currentSpeed;
                 this.videoEl.load();
 
-                // Wait for metadata, and resolve Chrome/Android WebM Infinity duration before playback
+                // Wait for metadata, aborting immediately on media error
                 await new Promise((resolve) => {
-                    if (this.videoEl.readyState >= 1) {
+                    if (this.videoEl.readyState >= 1 || this.videoEl.error) {
                         resolve();
                         return;
                     }
                     let done = false;
+                    const timer = setTimeout(() => finish(), 1500);
                     const finish = () => {
                         if (done) return;
                         done = true;
+                        clearTimeout(timer);
                         this.videoEl.removeEventListener("loadedmetadata", finish);
                         this.videoEl.removeEventListener("error", finish);
                         resolve();
                     };
                     this.videoEl.addEventListener("loadedmetadata", finish);
                     this.videoEl.addEventListener("error", finish);
-                    setTimeout(finish, 800);
                 });
                 if (token !== this._loadToken) return;
+                if (this.videoEl.error) {
+                    this._handleMediaError();
+                    return;
+                }
 
+                const prevMuted = this.videoEl.muted;
+                let mutedForSeek = false;
                 if (!Number.isFinite(this.videoEl.duration) || this.videoEl.duration <= 0) {
-                    const prevMuted = this.videoEl.muted;
                     this.videoEl.muted = true;
+                    mutedForSeek = true;
                     await new Promise((resolve) => {
                         let done = false;
+                        const timer = setTimeout(() => finish(), 1200);
                         const finish = () => {
                             if (done) return;
                             done = true;
+                            clearTimeout(timer);
                             this.videoEl.removeEventListener("seeked", finish);
                             this.videoEl.removeEventListener("durationchange", onDur);
+                            this.videoEl.removeEventListener("error", finish);
                             resolve();
                         };
                         const onDur = () => {
@@ -414,7 +494,7 @@
                         };
                         this.videoEl.addEventListener("seeked", finish);
                         this.videoEl.addEventListener("durationchange", onDur);
-                        setTimeout(finish, 500);
+                        this.videoEl.addEventListener("error", finish);
                         try {
                             this.videoEl.currentTime = 1e101;
                         } catch (_) {
@@ -425,48 +505,110 @@
                         this.videoEl.muted = prevMuted;
                         return;
                     }
-                    const startAt = this._getTimeRange().start;
-                    await new Promise((resolve) => {
-                        let done = false;
-                        const finish = () => {
-                            if (done) return;
-                            done = true;
-                            this.videoEl.removeEventListener("seeked", finish);
+                    if (this.videoEl.error) {
+                        this.videoEl.muted = prevMuted;
+                        this._handleMediaError();
+                        return;
+                    }
+                }
+
+                const range = this._getTimeRange();
+                const offset = this.deliveryStartOffsetSec || 0;
+                const startAt =
+                    range.end > range.start
+                        ? Math.min(Math.max(range.start, range.start + offset), Math.max(range.start, range.end - 0.25))
+                        : range.start;
+
+                // Wait for both startAt seek completion and first decodable video frame (readyState >= 2)
+                await new Promise((resolve) => {
+                    let done = false;
+                    let seekDone = Math.abs((this.videoEl.currentTime || 0) - startAt) < 0.05;
+                    let frameReady = this.videoEl.readyState >= 2;
+                    const cleanup = () => {
+                        if (done) return;
+                        done = true;
+                        clearTimeout(timer);
+                        this.videoEl.removeEventListener("seeked", onSeeked);
+                        this.videoEl.removeEventListener("loadeddata", onFrame);
+                        this.videoEl.removeEventListener("canplay", onFrame);
+                        this.videoEl.removeEventListener("error", onErr);
+                    };
+                    const checkDone = () => {
+                        if (done) return;
+                        if (this.videoEl.error || (seekDone && frameReady)) {
+                            cleanup();
                             resolve();
-                        };
-                        this.videoEl.addEventListener("seeked", finish);
-                        setTimeout(finish, 300);
+                        }
+                    };
+                    const onSeeked = () => {
+                        seekDone = true;
+                        checkDone();
+                    };
+                    const onFrame = () => {
+                        if (this.videoEl.readyState >= 2) {
+                            frameReady = true;
+                        }
+                        checkDone();
+                    };
+                    const onErr = () => {
+                        cleanup();
+                        resolve();
+                    };
+                    const timer = setTimeout(() => {
+                        cleanup();
+                        resolve();
+                    }, 1500);
+                    this.videoEl.addEventListener("seeked", onSeeked);
+                    this.videoEl.addEventListener("loadeddata", onFrame);
+                    this.videoEl.addEventListener("canplay", onFrame);
+                    this.videoEl.addEventListener("error", onErr);
+                    if (!seekDone) {
                         try {
                             this.videoEl.currentTime = startAt;
                         } catch (_) {
-                            finish();
+                            seekDone = true;
                         }
-                    });
+                    }
+                    checkDone();
+                });
+
+                if (mutedForSeek) {
                     this.videoEl.muted = prevMuted;
-                } else {
-                    const startAt = this._getTimeRange().start;
-                    try {
-                        this.videoEl.currentTime = startAt;
-                    } catch (_) {}
                 }
                 if (token !== this._loadToken) return;
+
+                if (this.videoEl.error || this.videoEl.readyState < 2 || this.videoEl.videoWidth <= 0) {
+                    this._handleMediaError();
+                    return;
+                }
 
                 this.videoEl.dataset.drsTimelineReady = "1";
                 this.videoEl.playbackRate = this.currentSpeed;
                 this._syncTimeUi();
                 try {
                     await this.videoEl.play();
-                } catch (_) {}
+                } catch (err) {
+                    if (err && err.name !== "AbortError" && err.name !== "NotAllowedError") {
+                        this._handleMediaError(err && err.message ? err.message : null);
+                        return;
+                    }
+                }
             }
             this._updatePlayButton();
         }
 
         _showEmpty(msg) {
             this._stopRafSync();
+            this._isSeeking = false;
             this._revokeVideoUrl();
             if (this.videoEl) {
+                this.videoEl.dataset.drsTimelineReady = "0";
+                this._suppressEmptyError = true;
                 this.videoEl.removeAttribute("src");
                 this.videoEl.load();
+                setTimeout(() => {
+                    this._suppressEmptyError = false;
+                }, 50);
             }
             if (this.emptyMsgEl) {
                 this.emptyMsgEl.textContent = msg;

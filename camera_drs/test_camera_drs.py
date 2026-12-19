@@ -294,9 +294,17 @@ print("SEEDED_MATCH_ID=" + str(mid))
                 slider.dispatchEvent(new Event('input', { bubbles: true }));
                 slider.dispatchEvent(new Event('change', { bubbles: true }));
                 await waitSeeked;
-                return { duration: v.duration, currentTime: v.currentTime, sliderVal: Number(slider.value) };
+                return {
+                    duration: v.duration,
+                    currentTime: v.currentTime,
+                    sliderVal: Number(slider.value),
+                    readyState: v.readyState,
+                    seeking: v.seeking,
+                    skStart: v.seekable && v.seekable.length ? v.seekable.start(0) : null,
+                    skEnd: v.seekable && v.seekable.length ? v.seekable.end(v.seekable.length - 1) : null,
+                };
             }""")
-            assert abs(seek_result["currentTime"] - (seek_result["duration"] * 0.5)) <= 1.2
+            assert abs(seek_result["currentTime"] - (seek_result["duration"] * 0.5)) <= 1.2, f"seek mismatch: {seek_result}"
             page.click("#btn-drs-next")
             page.wait_for_function("() => document.getElementById('drs-video').readyState >= 1 && document.getElementById('drs-video').videoWidth > 0", timeout=10000)
             page.click("#btn-drs-prev")
@@ -367,3 +375,385 @@ print("SEEDED_MATCH_ID=" + str(mid))
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_webm_ebml_parser_and_chrome_replay_edge_cases():
+    """Regression tests in real Chrome for EBML parsing, missing keyframes, false Clusters, incomplete headers, and valid/invalid replay."""
+    import http.server
+    import threading
+    from pathlib import Path
+    from playwright.sync_api import sync_playwright
+
+    js_dir = Path(__file__).resolve().parent / "static" / "js"
+    video_memory_js = (js_dir / "video_memory.js").read_text(encoding="utf-8")
+    drs_replay_js = (js_dir / "drs_replay.js").read_text(encoding="utf-8")
+
+    harness_html = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>DRS Replay Harness</title></head>
+<body>
+  <div id="cs-drs-modal">
+    <div id="drs-segments-tabs"></div>
+    <div id="drs-segment-label"></div>
+    <video id="drs-video" playsinline controls></video>
+    <div id="drs-empty-msg" style="display:none;"></div>
+    <input id="drs-seek-slider" type="range" min="0" max="100" step="0.1" value="0" />
+    <span id="drs-time-label">00:00 / 00:00</span>
+    <button id="btn-drs-play" type="button">Play</button>
+    <button id="btn-drs-prev" type="button">Prev</button>
+    <button id="btn-drs-next" type="button">Next</button>
+    <button class="drs-speed-btn active" data-speed="1" type="button">1x</button>
+    <button class="drs-speed-btn" data-speed="0.5" type="button">0.5x</button>
+    <button id="btn-drs-confirm-original" type="button">Confirm</button>
+    <button id="btn-drs-open-overturn" type="button">Overturn</button>
+    <button id="btn-drs-cancel-review" type="button">Cancel</button>
+    <div id="drs-overturn-drawer"></div>
+  </div>
+  <script src="/static/video_memory.js"></script>
+  <script src="/static/drs_replay.js"></script>
+</body>
+</html>"""
+
+    class HarnessHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/harness.html":
+                body = harness_html.encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            elif self.path == "/static/video_memory.js":
+                body = video_memory_js.encode("utf-8")
+                ctype = "application/javascript; charset=utf-8"
+            elif self.path == "/static/drs_replay.js":
+                body = drs_replay_js.encode("utf-8")
+                ctype = "application/javascript; charset=utf-8"
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HarnessHandler)
+    port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                channel="chrome",
+                headless=True,
+                args=["--autoplay-policy=no-user-gesture-required"],
+            )
+            context = browser.new_context(viewport={"width": 960, "height": 540})
+            page = context.new_page()
+            page.on("dialog", lambda d: d.accept())
+            page.goto(f"http://localhost:{port}/harness.html", wait_until="load")
+
+            # 1. Pure EBML & WebM binary parser tests inside Chrome
+            ebml_results = page.evaluate("""() => {
+                const u = window.CricVideoMemoryUtils;
+
+                // Encode unsigned VINT size (1 or 2 byte)
+                function vintSize(n) {
+                    if (n < 127) return [0x80 | n];
+                    return [0x40 | ((n >> 8) & 0x3F), n & 0xFF];
+                }
+                function elem(idBytes, payload) {
+                    const sz = vintSize(payload.length);
+                    return new Uint8Array([...idBytes, ...sz, ...payload]);
+                }
+                function concat(parts) {
+                    const total = parts.reduce((a, b) => a + b.length, 0);
+                    const out = new Uint8Array(total);
+                    let o = 0;
+                    for (const p of parts) { out.set(p, o); o += p.length; }
+                    return out;
+                }
+                function uintElem(idBytes, val) {
+                    return elem(idBytes, [val]);
+                }
+                function simpleBlock(trackNum, relMs, flags, payloadBytes) {
+                    const hi = (relMs >> 8) & 0xFF;
+                    const lo = relMs & 0xFF;
+                    const body = new Uint8Array([0x80 | trackNum, hi, lo, flags, ...payloadBytes]);
+                    return elem([0xA3], body);
+                }
+                function clusterWith(timecodeMs, blocks) {
+                    const tcHi = (timecodeMs >> 8) & 0xFF;
+                    const tcLo = timecodeMs & 0xFF;
+                    const tcElem = elem([0xE7], new Uint8Array([tcHi, tcLo]));
+                    const body = concat([tcElem, ...blocks]);
+                    return elem([0x1F, 0x43, 0xB6, 0x75], body);
+                }
+
+                // Test A: Track 1 = Audio (TrackType=2), Track 2 = Video (TrackType=1)
+                const trackAudio = elem([0xAE], concat([uintElem([0xD7], 1), uintElem([0x83], 2)]));
+                const trackVideo = elem([0xAE], concat([uintElem([0xD7], 2), uintElem([0x83], 1)]));
+                const tracks = elem([0x16, 0x54, 0xAE, 0x6B], concat([trackAudio, trackVideo]));
+                const ebmlHdr = elem([0x1A, 0x45, 0xDF, 0xA3], new Uint8Array([0x42, 0x86, 0x81, 0x01]));
+                const fakeInit = concat([ebmlHdr, [0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], tracks]);
+                const detectedTrack = u.parseWebmVideoTrackNumber(fakeInit);
+
+                // Test B: False WEBM_CLUSTER_ID (0x1F 0x43 0xB6 0x75) inside SimpleBlock compressed payload
+                const falseClusterBytes = [0x1F, 0x43, 0xB6, 0x75, 0x01, 0x00, 0xAA, 0xBB];
+                const clusterA = clusterWith(5000, [
+                    simpleBlock(2, 0, 0x80, [0x11, ...falseClusterBytes, 0x22]),
+                ]);
+                const clusterB = clusterWith(5500, [
+                    simpleBlock(2, 10, 0x00, [0x33, 0x44]),
+                ]);
+                const combinedClusters = concat([clusterA, clusterB]);
+                const scanned = u.scanWebmClusters(combinedClusters, 2, 0);
+                const naiveHits = u.findPatternIndices(combinedClusters, [0x1F, 0x43, 0xB6, 0x75]).length;
+                const rebased = u.rebaseWebmClusterTimecodes(combinedClusters, 2);
+                const scannedAfterRebase = u.scanWebmClusters(combinedClusters, 2, 0);
+
+                // Test C: Mid-GOP Cluster with leading delta video frame + later video keyframe
+                const midGopCluster = clusterWith(9000, [
+                    simpleBlock(2, 0, 0x00, [0x55, 0x56]),   // delta video frame -> should be trimmed
+                    simpleBlock(2, 400, 0x80, [0x77, 0x78]), // keyframe video frame -> kept as first
+                    simpleBlock(2, 450, 0x00, [0x99]),       // trailing delta -> kept
+                ]);
+                const midScan = u.scanWebmClusters(midGopCluster, 2, 0);
+                const trimRes = u.trimLeadingPreKeyframeFrames(midGopCluster, midScan[0], 2);
+                const postTrimScan = u.scanWebmClusters(trimRes.trimmed, 2, 0);
+
+                return {
+                    detectedTrack,
+                    scannedCount: scanned.length,
+                    naiveHits,
+                    clusterATimecode: scannedAfterRebase[0] ? scannedAfterRebase[0].timecodeMs : -1,
+                    clusterBTimecode: scannedAfterRebase[1] ? scannedAfterRebase[1].timecodeMs : -1,
+                    midFirstIsKfBeforeTrim: midScan[0].firstVideoIsKeyframe,
+                    trimmedRelMs: trimRes.trimmedRelMs,
+                    postTrimClusterCount: postTrimScan.length,
+                    postTrimFirstIsKf: postTrimScan[0] ? postTrimScan[0].firstVideoIsKeyframe : false,
+                    falseBytesPreserved: combinedClusters.slice(0, clusterA.length).includes(0x1F),
+                };
+            }""")
+
+            assert ebml_results["detectedTrack"] == 2
+            assert ebml_results["naiveHits"] == 3  # 2 real + 1 false match in frame bytes
+            assert ebml_results["scannedCount"] == 2
+            assert ebml_results["clusterATimecode"] == 0
+            assert ebml_results["clusterBTimecode"] == 500
+            assert ebml_results["midFirstIsKfBeforeTrim"] is False
+            assert ebml_results["trimmedRelMs"] == 400
+            assert ebml_results["postTrimClusterCount"] == 1
+            assert ebml_results["postTrimFirstIsKf"] is True
+            assert ebml_results["falseBytesPreserved"] is True
+
+            # 2. Incomplete header & no-keyframe segment rejection + DRS UI error protection
+            rejection_results = page.evaluate("""async () => {
+                function elem(idBytes, payload) {
+                    const n = payload.length;
+                    const sz = n < 127 ? [0x80 | n] : [0x40 | ((n >> 8) & 0x3F), n & 0xFF];
+                    return new Uint8Array([...idBytes, ...sz, ...payload]);
+                }
+                function concat(parts) {
+                    const total = parts.reduce((a, b) => a + b.length, 0);
+                    const out = new Uint8Array(total);
+                    let o = 0;
+                    for (const p of parts) { out.set(p, o); o += p.length; }
+                    return out;
+                }
+                function uintElem(idBytes, val) { return elem(idBytes, [val]); }
+                function simpleBlock(trackNum, relMs, flags, payloadBytes) {
+                    return elem([0xA3], new Uint8Array([0x80 | trackNum, (relMs >> 8) & 0xFF, relMs & 0xFF, flags, ...payloadBytes]));
+                }
+                function clusterWith(timecodeMs, blocks) {
+                    return elem([0x1F, 0x43, 0xB6, 0x75], concat([elem([0xE7], new Uint8Array([(timecodeMs >> 8) & 0xFF, timecodeMs & 0xFF])), ...blocks]));
+                }
+
+                // Case 1: 1-byte incomplete header chunk -> incomplete_header
+                const mem1 = new window.DeliveryVideoMemory({});
+                await mem1.initSession("match-incomplete-" + Date.now(), "video/webm;codecs=vp8");
+                mem1.enqueueChunk(new Blob([new Uint8Array([0x1A])], { type: "video/webm" }), 1000);
+                await mem1.flushWrites();
+                await mem1.completeDelivery({ label: "Ball 1" });
+                const snap1 = await mem1.freezeForDRS();
+                const resIncomplete = await mem1.buildReplayBlob(snap1.segments[0]);
+                await mem1.releaseDRS();
+
+                // Case 2: Valid init header + delta-only cluster (no keyframe) -> no_video_keyframe
+                const mem2 = new window.DeliveryVideoMemory({});
+                await mem2.initSession("match-nokf-" + Date.now(), "video/webm;codecs=vp8");
+                const trackVideo = elem([0xAE], concat([uintElem([0xD7], 1), uintElem([0x83], 1)]));
+                const tracks = elem([0x16, 0x54, 0xAE, 0x6B], concat([trackVideo]));
+                const ebmlHdr = elem([0x1A, 0x45, 0xDF, 0xA3], new Uint8Array([0x42, 0x86, 0x81, 0x01]));
+                const initChunk = concat([ebmlHdr, [0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], tracks]);
+                const deltaCluster = clusterWith(100, [simpleBlock(1, 0, 0x00, [0xAA, 0xBB, 0xCC])]);
+                mem2.enqueueChunk(new Blob([initChunk], { type: "video/webm" }), 1000);
+                mem2.enqueueChunk(new Blob([deltaCluster], { type: "video/webm" }), 1500);
+                await mem2.flushWrites();
+                await mem2.completeDelivery({ label: "Ball 1 (no KF)" });
+
+                const replayCtrl = new window.DrsReplayController({ videoMemory: mem2 });
+                await replayCtrl.openDRS();
+                const emptyText = document.getElementById("drs-empty-msg").textContent;
+                const emptyVisible = document.getElementById("drs-empty-msg").style.display;
+                const readyFlag = document.getElementById("drs-video").dataset.drsTimelineReady;
+                const statsFrozen = await mem2.getSessionStats();
+                await replayCtrl._releaseAndClose("cancelled");
+
+                return {
+                    incompleteBlobNull: resIncomplete.blob === null,
+                    incompleteReason: resIncomplete.reason,
+                    emptyText,
+                    emptyVisible,
+                    readyFlag,
+                    statsAfterRejectCompleted: statsFrozen.completedCount,
+                    statsFrozen: statsFrozen.drsFrozen,
+                };
+            }""")
+
+            assert rejection_results["incompleteBlobNull"] is True
+            assert rejection_results["incompleteReason"] == "incomplete_header"
+            assert "keyframe" in rejection_results["emptyText"].lower()
+            assert rejection_results["emptyVisible"] == "block"
+            assert rejection_results["readyFlag"] != "1"
+            assert rejection_results["statsAfterRejectCompleted"] == 1
+            assert rejection_results["statsFrozen"] is True
+
+            # 3. Real Chrome MediaRecorder recording -> Rolling 2-delivery + valid & corrupt UI playback
+            live_results = page.evaluate("""async () => {
+                const canvas = document.createElement("canvas");
+                canvas.width = 640;
+                canvas.height = 360;
+                const ctx = canvas.getContext("2d");
+                let frameIdx = 0;
+                const drawTimer = setInterval(() => {
+                    frameIdx++;
+                    ctx.fillStyle = "#112233";
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    ctx.fillStyle = "#ff4422";
+                    ctx.beginPath();
+                    ctx.arc((frameIdx * 18) % 600 + 20, 180, 24, 0, Math.PI * 2);
+                    ctx.fill();
+                }, 40);
+
+                const stream = canvas.captureStream(24);
+                const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
+                    ? "video/webm;codecs=vp8"
+                    : "video/webm";
+                const matchId = "match-real-webm-" + Date.now();
+                const mem = new window.DeliveryVideoMemory({});
+                await mem.initSession(matchId, mimeType);
+
+                const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 700000 });
+                rec.ondataavailable = (ev) => {
+                    if (ev.data && ev.data.size > 0) {
+                        mem.enqueueChunk(ev.data, Date.now());
+                    }
+                };
+                rec.start(400);
+
+                await new Promise((r) => setTimeout(r, 1400));
+                if (typeof rec.requestData === "function") rec.requestData();
+                await new Promise((r) => setTimeout(r, 200));
+                await mem.flushWrites();
+                await mem.completeDelivery({ label: "0.1 (0 runs)" });
+
+                await new Promise((r) => setTimeout(r, 1400));
+                if (typeof rec.requestData === "function") rec.requestData();
+                await new Promise((r) => setTimeout(r, 200));
+                await mem.flushWrites();
+                await mem.completeDelivery({ label: "0.2 (4 runs)" });
+
+                rec.stop();
+                clearInterval(drawTimer);
+                stream.getTracks().forEach((t) => t.stop());
+                await new Promise((r) => setTimeout(r, 250));
+                await mem.flushWrites();
+
+                const ctrl = new window.DrsReplayController({ videoMemory: mem });
+                await ctrl.openDRS();
+
+                const video = document.getElementById("drs-video");
+                const readyBeforePlay = video.dataset.drsTimelineReady;
+                const widthBeforePlay = video.videoWidth;
+                const readyStateBeforePlay = video.readyState;
+                const errBeforePlay = video.error ? video.error.code : null;
+                const durValid = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+
+                if (video.paused) {
+                    try { await video.play(); } catch (_) {}
+                }
+                const t0 = video.currentTime;
+                await new Promise((r) => setTimeout(r, 450));
+                const t1 = video.currentTime;
+                video.pause();
+
+                // Seek to ~50% via slider
+                const slider = document.getElementById("drs-seek-slider");
+                slider.value = "50";
+                slider.dispatchEvent(new Event("input"));
+                slider.dispatchEvent(new Event("change"));
+                await new Promise((r) => setTimeout(r, 250));
+                const tSeek = video.currentTime;
+
+                // Simulate a corrupt playable blob error inside DRS without unfreezing/deleting protected chunks
+                async function countSessionChunks() {
+                    const tx = mem.db.transaction(["chunks"], "readonly");
+                    const idx = tx.objectStore("chunks").index("by_session");
+                    const keys = await new Promise((res, rej) => {
+                        const r = idx.getAllKeys(mem.sessionId);
+                        r.onsuccess = () => res(r.result || []);
+                        r.onerror = () => rej(r.error);
+                    });
+                    return keys.length;
+                }
+                const chunksCountBeforeCorrupt = await countSessionChunks();
+                const origBuild = mem.buildReplayBlob.bind(mem);
+                mem.buildReplayBlob = async () => ({
+                    blob: new Blob([new Uint8Array([0x1A, 0x45, 0xDF, 0xA3, 0x00, 0x00])], { type: "video/webm" }),
+                    durationSec: 2,
+                    deliveryStartOffsetSec: 0,
+                    reason: "ok",
+                });
+                await ctrl.loadSegmentAt(0);
+                await new Promise((r) => setTimeout(r, 200));
+                const corruptReadyFlag = video.dataset.drsTimelineReady;
+                const corruptErrMsg = document.getElementById("drs-empty-msg").textContent;
+                const chunksCountAfterCorrupt = await countSessionChunks();
+
+                mem.buildReplayBlob = origBuild;
+                await ctrl._releaseAndClose("confirmed");
+
+                return {
+                    readyBeforePlay,
+                    widthBeforePlay,
+                    readyStateBeforePlay,
+                    errBeforePlay,
+                    durValid,
+                    t0,
+                    t1,
+                    tSeek,
+                    corruptReadyFlag,
+                    corruptErrMsg,
+                    chunksCountBeforeCorrupt,
+                    chunksCountAfterCorrupt,
+                };
+            }""")
+
+            assert live_results["readyBeforePlay"] == "1"
+            assert live_results["widthBeforePlay"] == 640
+            assert live_results["readyStateBeforePlay"] >= 2
+            assert live_results["errBeforePlay"] is None
+            assert live_results["durValid"] > 0.5
+            assert live_results["t1"] > live_results["t0"]
+            assert abs(live_results["tSeek"] - (live_results["durValid"] * 0.5)) <= 1.2
+            assert live_results["corruptReadyFlag"] != "1"
+            assert "protected drs footage remains intact" in live_results["corruptErrMsg"].lower()
+            assert live_results["chunksCountAfterCorrupt"] == live_results["chunksCountBeforeCorrupt"]
+
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
